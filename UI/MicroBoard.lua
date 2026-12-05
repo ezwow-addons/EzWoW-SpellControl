@@ -1,69 +1,50 @@
 --===========================================================================
 -- EzWoW - Spell Control
--- UI/MicroBoard.lua : Tactical Micro Unit Board, Secure Slot Buttons & Section Headers
+-- UI/MicroBoard.lua : the board (title, buttons, sections) and the look of
+-- every cell. Secure frames come from Modules/Cells.lua; this file only
+-- draws. Positions and sizes of secure frames change out of combat only
+-- (Kit.AfterCombat); everything drawn here keeps updating in combat:
+-- icons, names, badges, range, cooldowns, and the game's own aura displays
+-- (aura containers) for buffs and debuffs that addon code can't read then.
+-- The mouse follows what is drawn: a part that is not drawn (faded out,
+-- folded, transparent) takes no click and no hover. A shown cell always draws
+-- its frame; a faded-out board hides its cells (out of combat; at combat start
+-- it comes back) and is woken by the cursor entering its area.
 --===========================================================================
 local ADDON_NAME, ns = ...
+local type, pairs, ipairs, tostring, tonumber, pcall, select, unpack = type, pairs, ipairs, tostring, tonumber, pcall, select, unpack
+local Kit = ns.Kit
 
-local TacticalUnitBoard = ns.TacticalUnitBoard or {}
+local TacticalUnitBoard = {}
+ns.Board = TacticalUnitBoard
 ns.TacticalUnitBoard = TacticalUnitBoard
 
-local issecretvalue = _G.issecretvalue or function() return false end
-local safeVal = ns.UnwrapSafeValue
-
-function TacticalUnitBoard.commitFrameBoolAlpha(frame, rawBool, trueAlpha, falseAlpha)
-    if not frame then return end
-    if issecretvalue(rawBool) then
-        if frame.SetAlphaFromBoolean then
-            pcall(frame.SetAlphaFromBoolean, frame, rawBool, trueAlpha, falseAlpha)
-        else
-            frame:SetAlpha(trueAlpha)
-        end
-    else
-        frame:SetAlpha(rawBool and trueAlpha or falseAlpha)
-    end
-end
-
-function TacticalUnitBoard.determineSlotRange(priRaw, priSec, fbRaw, fbSec)
-    if priSec then
-        return priRaw, true
-    end
-    if priRaw ~= nil then
-        return priRaw, false
-    end
-    if fbSec then
-        return fbRaw, true
-    end
-    if fbRaw ~= nil then
-        return fbRaw, false
-    end
-    return true, false
-end
-
-local ACCENT_R, ACCENT_G, ACCENT_B = 0.361, 0.878, 0.722 
+local ACCENT_R, ACCENT_G, ACCENT_B = 0.361, 0.878, 0.722
 local STYLE = {
-    bgMain     = { 0.071, 0.094, 0.122, 0.97 }, 
-    bgSub      = { 0.114, 0.157, 0.192, 0.96 }, 
-    bgCell     = { 0.090, 0.125, 0.155, 0.92 },
-    border     = { 0.204, 0.298, 0.357, 1.00 }, 
+    bgMain     = { 0.071, 0.094, 0.122, 0.97 },
+    bgSub      = { 0.114, 0.157, 0.192, 0.96 },
+    border     = { 0.204, 0.298, 0.357, 1.00 },
     accent     = { ACCENT_R, ACCENT_G, ACCENT_B, 1.00 },
-    textMain   = { 0.929, 0.957, 0.969, 1.00 }, 
-    textSub    = { 0.655, 0.725, 0.773, 1.00 }, 
-    textMuted  = { 0.388, 0.447, 0.482, 1.00 }, 
-    warn       = { 0.906, 0.486, 0.439, 1.00 }, 
-    gold       = { 0.950, 0.760, 0.330, 1.00 }, 
+    textMain   = { 0.929, 0.957, 0.969, 1.00 },
+    textSub    = { 0.655, 0.725, 0.773, 1.00 },
+    textMuted  = { 0.388, 0.447, 0.482, 1.00 },
+    warn       = { 0.906, 0.486, 0.439, 1.00 },
+    gold       = { 0.950, 0.760, 0.330, 1.00 },
 }
-
-local DONATE_URL = "https://buymeacoffee.com/qqhrqqhr2"
-local MEDIA_PATH = "Interface\\AddOns\\EzWoW-SpellControl\\Media\\"
-local ICON_PATH  = MEDIA_PATH .. "Icon"
+ns.STYLE = STYLE
+ns.ACCENT_R, ns.ACCENT_G, ns.ACCENT_B = ACCENT_R, ACCENT_G, ACCENT_B
+ns.DONATE_URL = "https://buymeacoffee.com/qqhrqqhr2"
+ns.MEDIA_PATH = "Interface\\AddOns\\EzWoW-SpellControl\\Media\\"
+ns.ICON_PATH = ns.MEDIA_PATH .. "Icon"
+local MEDIA_PATH = ns.MEDIA_PATH
 local DEFAULT_SLOT_ICON = "Interface\\Icons\\Spell_Holy_MagicalSentry"
+local BACKDROP = BackdropTemplateMixin and "BackdropTemplate" or nil
+local TITLE_H, FOOT_H = 28, 6
 
--- 40 raid members + 1 enemy/outsider target
-local MAX_CELLS = 41
 local hoverUI = false
-local hoverUIActive = false
-local hoverExitElapsed = 0
 local draggingTitle = false
+local draggingSection = nil
+local hoverExit = 0
 -- The board's frame, outline and buttons come up only after the mouse has stayed on the title for
 -- TITLE_HOVER_DELAY seconds (2026-11-22, user: passing over the title lit the board up); dragging the
 -- title brings them at once. Once up they stay while the mouse is on the board.
@@ -77,14 +58,10 @@ end
 function TacticalUnitBoard.fitFontStringToWidth(fs, text, maxWidth, baseSize, minSize)
     if not fs then return end
     text = text or ""
-    if fs._lastFitText == text and fs._lastFitWidth == maxWidth and fs._lastFitBase == baseSize then
-        return
-    end
-    fs._lastFitText = text
-    fs._lastFitWidth = maxWidth
-    fs._lastFitBase = baseSize
-    fs:SetWordWrap(false)
-    -- SetTextScale keeps the font object (and any font addon's face); SetFont is the old-client fallback
+    if fs._lastFitText == text and fs._lastFitWidth == maxWidth and fs._lastFitBase == baseSize then return end
+    fs._lastFitText, fs._lastFitWidth, fs._lastFitBase = text, maxWidth, baseSize
+    if fs.SetWordWrap then fs:SetWordWrap(false) end
+    -- SetTextScale keeps the font object (and any font addon's face)
     if fs.SetTextScale then fs:SetTextScale(1) end
     local font, rawSize, flags = fs:GetFont()
     if not font then
@@ -101,1573 +78,797 @@ function TacticalUnitBoard.fitFontStringToWidth(fs, text, maxWidth, baseSize, mi
     applySize(baseSize)
     fs:SetText(text)
     local size = baseSize
-    local resolveW = fs.GetUnboundedStringWidth or fs.GetStringWidth
+    local width = fs.GetUnboundedStringWidth or fs.GetStringWidth
     while size > minSize do
-        -- the width can come back as a secret value (combat): keep the size then
-        local width = resolveW(fs)
-        if type(width) ~= "number" or (issecretvalue and issecretvalue(width)) or width <= maxWidth then break end
+        -- (the width can be secret in combat: the size stays then)
+        local w = width(fs)
+        if Kit.IsSecret(w) or type(w) ~= "number" or w <= maxWidth then break end
         size = size - 0.5
         applySize(size)
     end
 end
+local fitText = TacticalUnitBoard.fitFontStringToWidth
+ns.fitText = fitText
 
+-- the first characters of a name (UTF-8 aware)
 function TacticalUnitBoard.shortenUnitName(name, maxChars)
-    if not name or name == "" then return "?" end
+    if type(name) ~= "string" or name == "" then return "?" end
     maxChars = maxChars or 4
-    local bytes = #name
-    local coordPos = 1
-    local charCount = 0
-    while coordPos <= bytes and charCount < maxChars do
-        local themeColor = string.byte(name, coordPos)
-        if themeColor >= 240 then
-            coordPos = coordPos + 4
-        elseif themeColor >= 224 then
-            coordPos = coordPos + 3
-        elseif themeColor >= 192 then
-            coordPos = coordPos + 2
+    local pos, count, bytes = 1, 0, #name
+    while pos <= bytes and count < maxChars do
+        local c = name:byte(pos)
+        if c >= 240 then pos = pos + 4 elseif c >= 224 then pos = pos + 3 elseif c >= 192 then pos = pos + 2 else pos = pos + 1 end
+        count = count + 1
+    end
+    return name:sub(1, pos - 1)
+end
+
+-- alpha from a yes/no that may be secret (the game decides then)
+function TacticalUnitBoard.boolAlpha(frame, raw, secret, yes, no)
+    if not frame then return end
+    if secret then
+        if frame.SetAlphaFromBoolean then
+            if not pcall(frame.SetAlphaFromBoolean, frame, raw, yes, no) then frame:SetAlpha(yes) end
         else
-            coordPos = coordPos + 1
+            frame:SetAlpha(yes)
         end
-        charCount = charCount + 1
-    end
-    return string.sub(name, 1, coordPos - 1)
-end
-
------------------------------------------------------------------------------
--- Assemble Cell Tooltip Signature
------------------------------------------------------------------------------
-function TacticalUnitBoard.assembleCellTooltipSignature(cell, unit, state)
-    local parts = {
-        tostring(cell.sectionRole or "BUFF"),
-        tostring(unit),
-        tostring(state.name or ""),
-        tostring(state.level or 0),
-        tostring(state.classFile or ""),
-        tostring(state.isConnected),
-        tostring(state.isDead),
-        tostring(state.inRange),
-        tostring(state.buffInRange),
-        tostring(state.dispelInRange),
-        tostring(cell.boundLClickBuff or ""),
-        tostring(cell.boundRClickBuff or ""),
-        tostring(cell.boundLClickDispel or ""),
-        tostring(cell.boundRClickDispel or ""),
-    }
-    for _, dataEntry in ipairs(state.debuffs) do
-        parts[#parts + 1] = string.format("D:%s:%s:%s", tostring(dataEntry.name), tostring(dataEntry.count or 0), tostring(dataEntry.dispelType or ""))
-    end
-    for _, mbVal in ipairs(state.missingBuffs) do
-        parts[#parts + 1] = string.format("B:%s:%s", tostring(mbVal.displaySpell or mbVal.castSpell or ""), tostring(mbVal.isDownranked))
-    end
-    if state.validChoices then
-        for _, chVal in ipairs(state.validChoices) do
-            parts[#parts + 1] = string.format("C:%s:%s", tostring(chVal.displaySpell or chVal.castSpell or ""), tostring(chVal.isMissing))
-        end
-    end
-    if state.tooLowBuffs then
-        for _, tlVal in ipairs(state.tooLowBuffs) do
-            parts[#parts + 1] = string.format("L:%s:%s", tostring(tlVal.buffDef and tlVal.buffDef.key or ""), tostring(tlVal.targetLevel or 0))
-        end
-    end
-    return table.concat(parts, "|")
-end
-
-function TacticalUnitBoard.resolveBoundDispelButtonOrder(cell, debuffInfo)
-    local fullCastName = debuffInfo and debuffInfo.cureSpell and debuffInfo.cureSpell.fullCastName
-    if cell and fullCastName then
-        if cell.boundLClickDispel == fullCastName then
-            return 1
-        elseif cell.boundRClickDispel == fullCastName then
-            return 2
-        end
-    end
-    return 1
-end
-
-function TacticalUnitBoard.presentCellTooltip(cell, forceRebuild)
-    if not cell then return end
-
-    local unit = cell.unit
-    if not unit or not safeVal(UnitExists(unit)) then return end
-    local state = ns.unitStates[unit] or ns:ScanUnitState(unit)
-    local role = cell.sectionRole or "BUFF"
-    local aurasRestricted = ns.IsAuraDataRestricted and ns:IsAuraDataRestricted() or false
-
-    if role == "CLEANSE" and (not state.isConnected or state.isDead or (not aurasRestricted and not state.topDebuff and not state.abolishingDebuff)) then
-        if GameTooltip and GameTooltip:IsOwned(cell) then
-            GameTooltip:Hide()
-        end
-        return
-    end
-
-    local sig = TacticalUnitBoard.assembleCellTooltipSignature(cell, unit, state)
-    if not forceRebuild and cell._lastTipSig == sig and GameTooltip:IsOwned(cell) and GameTooltip:IsShown() then
-        return
-    end
-    cell._lastTipSig = sig
-
-    GameTooltip:SetOwner(cell, "ANCHOR_RIGHT")
-    GameTooltip:ClearLines()
-
-    local classColor = (RAID_CLASS_COLORS and state.classFile and RAID_CLASS_COLORS[state.classFile])
-        or { r = ACCENT_R, g = ACCENT_G, b = ACCENT_B }
-    local targetSuffix = (unit == "target") and (" |cff5CE0B8" .. ns:L("TIP_TARGET_TAG") .. "|r") or ""
-    GameTooltip:AddLine(
-        string.format("%s (%s)%s", state.name or unit, string.format(ns:L("TIP_UNIT_LEVEL"), state.level or 0, state.classLocale or ""), targetSuffix),
-        classColor.r, classColor.g, classColor.b
-    )
-
-    local roleInRange = (role == "CLEANSE")
-        and ((state.dispelInRange ~= nil) and state.dispelInRange or state.inRange)
-        or ((state.buffInRange ~= nil) and state.buffInRange or state.inRange)
-
-    if not state.isConnected then
-        GameTooltip:AddLine(ns:L("STATUS_OFFLINE"), unpack(STYLE.textMuted))
-    elseif state.isDead then
-        GameTooltip:AddLine(ns:L("STATUS_DEAD"), unpack(STYLE.warn))
     else
-        if not roleInRange then
-            GameTooltip:AddLine(ns:L("STATUS_OUT_OF_RANGE"), unpack(STYLE.warn))
-        end
-
-        if role == "CLEANSE" then
-            if #state.debuffs > 0 then
-                GameTooltip:AddLine(" ")
-                GameTooltip:AddLine(ns:L("TIP_DEBUFF_HEADER"), unpack(STYLE.warn))
-                for _, dataEntry in ipairs(state.debuffs) do
-                    local dtVal = ns.DEBUFF_TYPES[dataEntry.dispelType]
-                    local typeLabel = ns:L("DEBUFF_" .. tostring(dataEntry.dispelType))
-                    local stackStr = (dataEntry.count and dataEntry.count > 1) and (" x" .. dataEntry.count) or ""
-                    local btnOrder = TacticalUnitBoard.resolveBoundDispelButtonOrder(cell, dataEntry)
-                    local btnBadge = (btnOrder == 2)
-                        and string.format(ns:L("BADGE_DISPEL_R"), ns:L("SHORT_" .. tostring(dataEntry.dispelType)))
-                        or string.format(ns:L("BADGE_DISPEL_L"), ns:L("SHORT_" .. tostring(dataEntry.dispelType)))
-                    GameTooltip:AddLine(
-                        string.format(" • [%s] %s%s (%s)", btnBadge, dataEntry.name, stackStr, typeLabel),
-                        dtVal and dtVal.r or 1, dtVal and dtVal.g or 0.4, dtVal and dtVal.b or 0.4
-                    )
-                end
-                if state.topDebuff and state.cureSpell then
-                    GameTooltip:AddLine(
-                        string.format(ns:L("TIP_CAST_DISPEL"), state.cureSpell.fullCastName or state.cureSpell.name),
-                        ACCENT_R, ACCENT_G, ACCENT_B
-                    )
-                elseif state.abolishingDebuff then
-                    GameTooltip:AddLine(ns:L("TIP_ABOLISH_ACTIVE"), ACCENT_R, ACCENT_G, ACCENT_B)
-                end
-            end
-        else
-            
-            local choices = state.validChoices or {}
-            if #choices > 0 then
-                GameTooltip:AddLine(" ")
-                GameTooltip:AddLine(ns:L("TIP_BUFF_LIST_HEADER"), unpack(STYLE.gold))
-                local bLVal = ns:L("BADGE_TARGET_BUFF_L")
-                local bRVal = ns:L("BADGE_TARGET_BUFF_R")
-                for _, chVal in ipairs(choices) do
-                    local hasL = (cell.boundLClickBuff and chVal.castSpell == cell.boundLClickBuff)
-                    local hasR = (cell.boundRClickBuff and chVal.castSpell == cell.boundRClickBuff)
-                    local slotTag = hasL and ("|cffF1BD57[" .. bLVal .. "]|r")
-                        or (hasR and ("|cffA7B9C5[" .. bRVal .. "]|r") or " • ")
-                    local stateStr = chVal.isMissing
-                        and ("|cffF1BD57(" .. ns:L("TIP_BUFF_STATE_MISSING") .. ")|r")
-                        or ("|cff5CE0B8(" .. ns:L("TIP_BUFF_STATE_ACTIVE") .. ")|r")
-                    GameTooltip:AddLine(
-                        string.format(" %s %s %s", slotTag, chVal.displaySpell or chVal.castSpell, stateStr),
-                        unpack(STYLE.textMain)
-                    )
-                    if chVal.isDownranked and chVal.rankObj then
-                        GameTooltip:AddLine(
-                            string.format("   " .. ns:L("TIP_DOWNRANK_NOTE"), chVal.targetLevel or state.level or 1, chVal.rankObj.minTargetLvl or 1),
-                            ACCENT_R, ACCENT_G, ACCENT_B
-                        )
-                    end
-                    local reagentID = chVal.isGroup and chVal.rankObj and ns:GetGroupSpellReagent(chVal.rankObj.id)
-                    if reagentID then
-                        local itemName, itemCount = ns:GetReagentInfo(reagentID)
-                        local lowStock = itemCount < (ns.REAGENT_LOW_STOCK or 5)
-                        GameTooltip:AddLine(
-                            string.format("   " .. ns:L("TIP_REAGENT_COUNT"), itemName, itemCount),
-                            unpack(lowStock and STYLE.warn or STYLE.textSub)
-                        )
-                    end
-                end
-            end
-
-            if #state.missingBuffs == 0 then
-                GameTooltip:AddLine(" ")
-                GameTooltip:AddLine(ns:L("STATUS_CLEAN"), ACCENT_R, ACCENT_G, ACCENT_B)
-            end
-
-            if state.tooLowBuffs and #state.tooLowBuffs > 0 then
-                for _, tlVal in ipairs(state.tooLowBuffs) do
-                    GameTooltip:AddLine(
-                        string.format(ns:L("TIP_TOO_LOW_FOR_BUFF"), tlVal.targetLevel or 1, tlVal.buffDef.displayName, tlVal.minRankObj.minTargetLvl or 1),
-                        unpack(STYLE.textMuted)
-                    )
-                end
-            end
-        end
-    end
-
-    GameTooltip:AddLine(" ")
-    if role == "BUFF" then
-        if cell.boundLClickBuff then
-            GameTooltip:AddLine(string.format(ns:L("TIP_ACTION_LCLICK_BUFF"), cell.boundLClickBuff), ACCENT_R, ACCENT_G, ACCENT_B)
-            -- buffs the following left clicks cast, one per successful cast
-            local laterCasts = ns.GetCellLeftClickNextText and ns:GetCellLeftClickNextText(cell)
-            if laterCasts then
-                GameTooltip:AddLine(string.format(ns:L("TIP_ACTION_LCLICK_NEXT"), laterCasts), unpack(STYLE.textSub))
-            end
-        end
-        if cell.boundRClickBuff then
-            GameTooltip:AddLine(string.format(ns:L("TIP_ACTION_RCLICK_BUFF"), cell.boundRClickBuff), unpack(STYLE.textSub))
-        end
-        if state.validChoices and #state.validChoices > 1 then
-            GameTooltip:AddLine(ns:L("TIP_ACTION_CTRL_WHEEL_BUFF"), 0.95, 0.76, 0.33)
-        end
-        GameTooltip:AddLine(ns:L("TIP_ACTION_ALT_LCLICK_TARGET"), unpack(STYLE.textMuted))
-    else
-        if cell.boundLClickDispel then
-            GameTooltip:AddLine(string.format(ns:L("TIP_ACTION_LCLICK_DISPEL"), cell.boundLClickDispel), ACCENT_R, ACCENT_G, ACCENT_B)
-        end
-        if cell.boundRClickDispel then
-            GameTooltip:AddLine(string.format(ns:L("TIP_ACTION_RCLICK_DISPEL"), cell.boundRClickDispel), unpack(STYLE.textSub))
-        end
-        GameTooltip:AddLine(ns:L("TIP_ACTION_ALT_LCLICK_TARGET"), unpack(STYLE.textMuted))
-    end
-
-    GameTooltip:Show()
-end
-
------------------------------------------------------------------------------
--- Assign Cell Active Edges
------------------------------------------------------------------------------
-function TacticalUnitBoard.assignCellActiveEdges(cell, show, r, g, b)
-    if not cell or not cell.activeEdges then return end
-    for _, edge in ipairs(cell.activeEdges) do
-        if show then
-            edge:SetVertexColor(r or STYLE.gold[1], g or STYLE.gold[2], b or STYLE.gold[3], 1)
-            edge:Show()
-        else
-            edge:Hide()
-        end
+        frame:SetAlpha(raw and yes or no)
     end
 end
 
+local function classColor(classFile)
+    local c = RAID_CLASS_COLORS and classFile and RAID_CLASS_COLORS[classFile]
+    if c then return c end
+    return { r = ACCENT_R, g = ACCENT_G, b = ACCENT_B }
+end
+
+-----------------------------------------------------------------------------
+-- Section order (buff / cleanse), saved in sectionOrder
+-----------------------------------------------------------------------------
 local DEFAULT_SECTION_ORDER = { "buff", "cleanse" }
 local sectionOrder = { "buff", "cleanse" }
-local draggingCategory = nil
-local dragBadge = nil
 
-function TacticalUnitBoard.resolveSectionGroupLabel(groupKey)
-    if groupKey == "cleanse" then
-        return ns:L("GROUP_CLEANSE")
-    else
-        return ns:L("GROUP_BUFF")
-    end
+-- side of a cell's picture (a pet's box is smaller)
+local function cellSize(cell)
+    local size = ns:GetCellSize()
+    if cell and cell.ezPet then return ns.Cells.PetSize(size) end
+    return size
+end
+
+function TacticalUnitBoard.resolveSectionGroupLabel(key)
+    return ns:L(key == "cleanse" and "GROUP_CLEANSE" or "GROUP_BUFF")
 end
 
 function TacticalUnitBoard.prepareSectionOrder()
-    if not EzWoW_SpellControlDB then return sectionOrder end
-    local isValid = { buff = true, cleanse = true }
-    local newOrder, visitedMap = {}, {}
-    if type(EzWoW_SpellControlDB.sectionOrder) == "table" then
-        for _, entryKey in ipairs(EzWoW_SpellControlDB.sectionOrder) do
-            if isValid[entryKey] and not visitedMap[entryKey] then
-                newOrder[#newOrder + 1] = entryKey
-                visitedMap[entryKey] = true
+    local db = _G.EzWoW_SpellControlDB
+    if type(db) ~= "table" then return sectionOrder end
+    local order, seen = {}, {}
+    if type(db.sectionOrder) == "table" then
+        for _, key in ipairs(db.sectionOrder) do
+            if (key == "buff" or key == "cleanse") and not seen[key] then
+                order[#order + 1] = key
+                seen[key] = true
             end
         end
     end
-    for _, entryKey in ipairs(DEFAULT_SECTION_ORDER) do
-        if not visitedMap[entryKey] then
-            newOrder[#newOrder + 1] = entryKey
-            visitedMap[entryKey] = true
+    for _, key in ipairs(DEFAULT_SECTION_ORDER) do
+        if not seen[key] then
+            order[#order + 1] = key
+            seen[key] = true
         end
     end
-    sectionOrder = newOrder
-    EzWoW_SpellControlDB.sectionOrder = sectionOrder
-    return sectionOrder
+    sectionOrder = order
+    db.sectionOrder = order
+    return order
+end
+ns.EnsureSectionOrder = TacticalUnitBoard.prepareSectionOrder
+ns.GetSectionGroupLabel = TacticalUnitBoard.resolveSectionGroupLabel
+
+-- which sections the class has
+function TacticalUnitBoard.SectionWanted(key)
+    local model = ns.Book.model
+    if key == "cleanse" then return model.primary ~= nil end
+    return #ns.Book.LearnedBuffs() > 0 or model.primary == nil
 end
 
-function ns:ShowHoverUI(show)
-    hoverUI = show
-    hoverUIActive = show
-    hoverExitElapsed = 0
-    local unitBoardFrame = self.boardFrame
-    if not unitBoardFrame or not EzWoW_SpellControlDB then return end
-
-    local locked = EzWoW_SpellControlDB.lockBoard
-    local canClickHeader = show or not locked
-    if unitBoardFrame.sectionHeaders then
-        for _, headerBar in pairs(unitBoardFrame.sectionHeaders) do
-            headerBar:EnableMouse(canClickHeader)
-            if headerBar.bg then headerBar.bg:SetAlpha((locked and not show) and 0 or 1) end
-            if headerBar.accent then headerBar.accent:SetAlpha((locked and not show) and 0 or 1) end
-            if headerBar.grip then headerBar.grip:SetShown(not locked) end
-        end
-    end
-
-    if unitBoardFrame.foldBtn then unitBoardFrame.foldBtn:SetShown(show) end
-    if unitBoardFrame.gearBtn then unitBoardFrame.gearBtn:SetShown(show) end
-    if unitBoardFrame.lockBtn then unitBoardFrame.lockBtn:SetShown(show) end
-    if unitBoardFrame.resizeGrip then
-        unitBoardFrame.resizeGrip:SetShown(show and not locked)
-    end
-    if unitBoardFrame.titleHover and unitBoardFrame.titleHover.SetBackdropBorderColor then
-        unitBoardFrame.titleHover:SetBackdropBorderColor(ACCENT_R, ACCENT_G, ACCENT_B, show and 0.90 or 0)
-    end
-
-    if show then
-        unitBoardFrame:SetBackdropColor(0.071, 0.094, 0.122, 0.88)
-        unitBoardFrame:SetBackdropBorderColor(ACCENT_R, ACCENT_G, ACCENT_B, 0.90)
-    else
-        unitBoardFrame:SetBackdropColor(0.071, 0.094, 0.122, locked and 0 or 0.93)
-        unitBoardFrame:SetBackdropBorderColor(0.204, 0.298, 0.357, locked and 0 or 0.90)
-    end
-end
-
-function TacticalUnitBoard.persistBoardPosition(unitBoardFrame)
-    if not EzWoW_SpellControlDB or not unitBoardFrame then return end
-    local point, _, relPoint, coordX, coordY = unitBoardFrame:GetPoint(1)
-    EzWoW_SpellControlDB.boardPoint = { point or "CENTER", relPoint or "CENTER", math.floor((coordX or 0) + 0.5), math.floor((coordY or 0) + 0.5) }
-end
-
-function TacticalUnitBoard.prepareDragBadge()
-    if dragBadge then return dragBadge end
-    dragBadge = CreateFrame("Frame", nil, UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-    dragBadge:SetSize(140, 22)
-    dragBadge:SetFrameStrata("TOOLTIP")
-    dragBadge:Hide()
-    ns.UIKit:ApplyBackdrop(dragBadge)
-    dragBadge:SetBackdropColor(0.11, 0.20, 0.22, 0.96)
-    dragBadge:SetBackdropBorderColor(ACCENT_R, ACCENT_G, ACCENT_B, 1)
-    dragBadge.text = dragBadge:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    dragBadge.text:SetPoint("CENTER", 0, 0)
-    dragBadge.text:SetTextColor(0.929, 0.957, 0.969)
-    return dragBadge
-end
-
-function TacticalUnitBoard.buildSectionHeaderBar(unitBoardFrame, groupKey)
-    local groupHeader = CreateFrame("Button", nil, unitBoardFrame)
-    groupHeader:SetHeight(20)
-    groupHeader:EnableMouse(hoverUIActive or (EzWoW_SpellControlDB and not EzWoW_SpellControlDB.lockBoard))
-    groupHeader:RegisterForClicks("AnyUp")
-    groupHeader:RegisterForDrag("LeftButton")
-    groupHeader.bg = groupHeader:CreateTexture(nil, "BACKGROUND")
-    groupHeader.bg:SetAllPoints()
-    groupHeader.bg:SetColorTexture(0.114, 0.157, 0.192, 0.92)
-    groupHeader.label = groupHeader:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    groupHeader.label:SetPoint("LEFT", 12, 0)
-    groupHeader.label:SetJustifyH("LEFT")
-    groupHeader.label:SetTextColor(0.929, 0.957, 0.969)
-    groupHeader.grip = groupHeader:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    groupHeader.grip:SetPoint("RIGHT", -8, 0)
-    groupHeader.grip:SetText("↕")
-    groupHeader.grip:SetTextColor(ACCENT_R, ACCENT_G, ACCENT_B, 0.85)
-    groupHeader.accent = groupHeader:CreateTexture(nil, "ARTWORK")
-    groupHeader.accent:SetColorTexture(ACCENT_R, ACCENT_G, ACCENT_B, 0.95)
-    groupHeader.accent:SetPoint("TOPLEFT", groupHeader, "TOPLEFT", 0, 0)
-    groupHeader.accent:SetPoint("BOTTOMLEFT", groupHeader, "BOTTOMLEFT", 0, 0)
-    groupHeader.accent:SetWidth(2)
-    groupHeader:SetScript("OnClick", function(self)
-        if self.justDragged then
-            self.justDragged = nil
-            return
-        end
-        if not hoverUIActive and (not EzWoW_SpellControlDB or EzWoW_SpellControlDB.lockBoard) then return end
-        if InCombatLockdown and InCombatLockdown() then return end
-        EzWoW_SpellControlDB.collapsedGroups = EzWoW_SpellControlDB.collapsedGroups or {}
-        EzWoW_SpellControlDB.collapsedGroups[groupKey] = not EzWoW_SpellControlDB.collapsedGroups[groupKey]
-        ns:LayoutBoardCells()
-        ns:RefreshSettingsTexts()
-    end)
-    groupHeader:SetScript("OnDragStart", function(self)
-        if not EzWoW_SpellControlDB or EzWoW_SpellControlDB.lockBoard or (InCombatLockdown and InCombatLockdown()) then return end
-        self.justDragged = true
-        draggingCategory = groupKey
-        self.bg:SetColorTexture(0.16, 0.25, 0.28, 0.98)
-        local badge = TacticalUnitBoard.prepareDragBadge()
-        badge.text:SetText("↕  " .. TacticalUnitBoard.resolveSectionGroupLabel(groupKey))
-        badge:SetWidth(math.max(110, badge.text:GetStringWidth() + 24))
-        badge:Show()
-    end)
-    groupHeader:SetScript("OnDragStop", function(self)
-        if draggingCategory ~= groupKey then return end
-        draggingCategory = nil
-        if dragBadge then dragBadge:Hide() end
-        self.bg:SetColorTexture(0.114, 0.157, 0.192, 0.92)
-        ns:LayoutBoardCells()
-        ns:RefreshSettingsTexts()
-    end)
-    groupHeader:SetScript("OnEnter", function(self)
-        local hasDragging = (draggingCategory == groupKey)
-        self.bg:SetColorTexture(hasDragging and 0.16 or 0.16, hasDragging and 0.25 or 0.22, hasDragging and 0.28 or 0.27, 0.98)
-    end)
-    groupHeader:SetScript("OnLeave", function(self)
-        local hasDragging = (draggingCategory == groupKey)
-        self.bg:SetColorTexture(hasDragging and 0.16 or 0.114, hasDragging and 0.25 or 0.157, hasDragging and 0.28 or 0.192, hasDragging and 0.98 or 0.92)
-    end)
-    return groupHeader
-end
-
-local auraContainerLoaded = false
-function TacticalUnitBoard.prepareAuraContainerLoaded()
-    if auraContainerLoaded then return end
-    auraContainerLoaded = true
-    if C_AddOns and C_AddOns.LoadAddOn then
-        pcall(C_AddOns.LoadAddOn, "Blizzard_AuraContainer")
-    elseif UIParentLoadAddOn then
-        pcall(UIParentLoadAddOn, "Blizzard_AuraContainer")
-    end
-end
-
-function TacticalUnitBoard.buildSlotVisualHostsOnFrame(parentFrame, anchorTarget)
-    anchorTarget = anchorTarget or parentFrame
-
-    local shadeHost = CreateFrame("Frame", nil, parentFrame)
-    shadeHost:EnableMouse(false)
-    shadeHost:SetAllPoints(anchorTarget)
-    shadeHost:SetAlpha(0)
-    local shade = shadeHost:CreateTexture(nil, "OVERLAY")
-    shade:SetPoint("TOPLEFT", anchorTarget, "TOPLEFT", 2, -2)
-    shade:SetPoint("BOTTOMRIGHT", anchorTarget, "BOTTOMRIGHT", -2, 2)
-    shade:SetColorTexture(0, 0, 0, 0.55)
-    parentFrame.shadeHost = shadeHost
-    parentFrame.shade = shade
-
-    local activeEdgeHost = CreateFrame("Frame", nil, parentFrame)
-    activeEdgeHost:EnableMouse(false)
-    activeEdgeHost:SetAllPoints(anchorTarget)
-    activeEdgeHost:SetAlpha(0)
-    parentFrame.activeEdgeHost = activeEdgeHost
-    parentFrame.activeEdges = {}
-    for edge = 1, 4 do
-        local resolvedValue = activeEdgeHost:CreateTexture(nil, "OVERLAY")
-        resolvedValue:SetTexture("Interface\\Buttons\\WHITE8X8")
-        resolvedValue:SetVertexColor(0.95, 0.76, 0.33, 1)
-        if edge == 1 then
-            resolvedValue:SetPoint("TOPLEFT", anchorTarget, "TOPLEFT", 0, 0)
-            resolvedValue:SetPoint("TOPRIGHT", anchorTarget, "TOPRIGHT", 0, 0)
-            resolvedValue:SetHeight(2)
-        elseif edge == 2 then
-            resolvedValue:SetPoint("BOTTOMLEFT", anchorTarget, "BOTTOMLEFT", 0, 0)
-            resolvedValue:SetPoint("BOTTOMRIGHT", anchorTarget, "BOTTOMRIGHT", 0, 0)
-            resolvedValue:SetHeight(2)
-        elseif edge == 3 then
-            resolvedValue:SetPoint("TOPLEFT", anchorTarget, "TOPLEFT", 0, 0)
-            resolvedValue:SetPoint("BOTTOMLEFT", anchorTarget, "BOTTOMLEFT", 0, 0)
-            resolvedValue:SetWidth(2)
+-----------------------------------------------------------------------------
+-- Cell look
+-----------------------------------------------------------------------------
+local function edges(parent, anchor)
+    local list = {}
+    for i = 1, 4 do
+        local t = parent:CreateTexture(nil, "OVERLAY")
+        t:SetTexture("Interface\\Buttons\\WHITE8X8")
+        t:SetVertexColor(STYLE.gold[1], STYLE.gold[2], STYLE.gold[3], 1)
+        if i == 1 then
+            t:SetPoint("TOPLEFT", anchor, "TOPLEFT"); t:SetPoint("TOPRIGHT", anchor, "TOPRIGHT"); t:SetHeight(2)
+        elseif i == 2 then
+            t:SetPoint("BOTTOMLEFT", anchor, "BOTTOMLEFT"); t:SetPoint("BOTTOMRIGHT", anchor, "BOTTOMRIGHT"); t:SetHeight(2)
+        elseif i == 3 then
+            t:SetPoint("TOPLEFT", anchor, "TOPLEFT"); t:SetPoint("BOTTOMLEFT", anchor, "BOTTOMLEFT"); t:SetWidth(2)
         else
-            resolvedValue:SetPoint("TOPRIGHT", anchorTarget, "TOPRIGHT", 0, 0)
-            resolvedValue:SetPoint("BOTTOMRIGHT", anchorTarget, "BOTTOMRIGHT", 0, 0)
-            resolvedValue:SetWidth(2)
+            t:SetPoint("TOPRIGHT", anchor, "TOPRIGHT"); t:SetPoint("BOTTOMRIGHT", anchor, "BOTTOMRIGHT"); t:SetWidth(2)
         end
-        resolvedValue:Hide()
-        parentFrame.activeEdges[edge] = resolvedValue
+        t:Hide()
+        list[i] = t
+    end
+    return list
+end
+
+local function host(parent, anchor, level)
+    local f = CreateFrame("Frame", nil, parent)
+    f:EnableMouse(false)
+    f:SetAllPoints(anchor)
+    if level then f:SetFrameLevel(level) end
+    return f
+end
+
+-- the drawn parts of a cell; they sit on an insecure "face" (the top square;
+-- the 4 px under it are the row gap) and never take the mouse
+function TacticalUnitBoard.DecorateCell(cell)
+    if cell.ezDecorated then return end
+    cell.ezDecorated = true
+    local face = CreateFrame("Frame", nil, cell)
+    face:EnableMouse(false)
+    face:SetPoint("TOPLEFT", cell, "TOPLEFT", 0, 0)
+    if cell.ezPet then
+        face:SetPoint("BOTTOMRIGHT", cell, "BOTTOMRIGHT", 0, 0)
+    else
+        -- (the picture; below it come the pet's box and the gap to the next row)
+        face:SetPoint("TOPRIGHT", cell, "TOPRIGHT", 0, 0)
+        face:SetHeight(ns:GetCellSize())
+    end
+    cell.face = face
+
+    cell.border = face:CreateTexture(nil, "BACKGROUND")
+    cell.border:SetAllPoints()
+    cell.border:SetTexture("Interface\\Buttons\\WHITE8X8")
+    cell.border:SetVertexColor(0.17, 0.22, 0.26, 0.90)
+
+    cell.icon = face:CreateTexture(nil, "ARTWORK")
+    cell.icon:SetPoint("TOPLEFT", 2, -2)
+    cell.icon:SetPoint("BOTTOMRIGHT", -2, 2)
+    cell.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    cell.icon:SetTexture(DEFAULT_SLOT_ICON)
+
+    cell.innerBg = face:CreateTexture(nil, "ARTWORK", nil, 1)
+    cell.innerBg:SetPoint("TOPLEFT", 2, -2)
+    cell.innerBg:SetPoint("BOTTOMRIGHT", -2, 2)
+    cell.innerBg:SetColorTexture(0.06, 0.09, 0.12, 0.55)
+
+    cell.classBar = face:CreateTexture(nil, "OVERLAY")
+    cell.classBar:SetPoint("TOPLEFT", 2, -2)
+    cell.classBar:SetPoint("TOPRIGHT", -2, -2)
+    cell.classBar:SetHeight(3)
+    cell.classBar:SetColorTexture(ACCENT_R, ACCENT_G, ACCENT_B, 1)
+
+    -- cooldown of the left click's spell (global cooldown too), under names and badges
+    local okCd, cd = pcall(CreateFrame, "Cooldown", nil, face, "CooldownFrameTemplate")
+    if okCd and cd then
+        cd:SetAllPoints(cell.icon)
+        cd:EnableMouse(false)
+        if cd.SetDrawEdge then cd:SetDrawEdge(false) end
+        -- (no finish flash: it would go off on every cell after each global cooldown)
+        if cd.SetDrawBling then cd:SetDrawBling(false) end
+        if cd.SetHideCountdownNumbers then cd:SetHideCountdownNumbers(false) end
+        cd:Hide()
+        cell.cooldown = cd
     end
 
-    -- (the name sits on its own frame so it stays above the cooldown swipe)
-    local textHost = CreateFrame("Frame", nil, parentFrame)
-    textHost:EnableMouse(false)
-    textHost:SetAllPoints(anchorTarget)
-    parentFrame.textHost = textHost
-    parentFrame.nameText = textHost:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    parentFrame.nameText:SetPoint("TOPLEFT", anchorTarget, "TOPLEFT", 2, -5)
-    parentFrame.nameText:SetPoint("TOPRIGHT", anchorTarget, "TOPRIGHT", -2, -5)
-    parentFrame.nameText:SetJustifyH("CENTER")
-    parentFrame.nameText:SetDrawLayer("OVERLAY", 5)
+    local base = face:GetFrameLevel()
+    if cell.cooldown then cell.cooldown:SetFrameLevel(base + 1) end
+    cell.shadeHost = host(face, face, base + 2)
+    cell.shadeHost:SetAlpha(0)
+    cell.shade = cell.shadeHost:CreateTexture(nil, "OVERLAY")
+    cell.shade:SetPoint("TOPLEFT", 2, -2)
+    cell.shade:SetPoint("BOTTOMRIGHT", -2, 2)
+    cell.shade:SetColorTexture(0, 0, 0, 0.55)
+    cell.activeEdgeHost = host(face, face, base + 2)
+    cell.activeEdges = edges(cell.activeEdgeHost, face)
+    cell.textHost = host(face, face, base + 3)
+    cell.nameText = cell.textHost:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    cell.nameText:SetPoint("TOPLEFT", face, "TOPLEFT", 2, -5)
+    cell.nameText:SetPoint("TOPRIGHT", face, "TOPRIGHT", -2, -5)
+    cell.nameText:SetJustifyH("CENTER")
+    cell.inRangeBadgeHost = host(face, face, base + 3)
+    cell.badgeText = cell.inRangeBadgeHost:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    cell.badgeText:SetPoint("BOTTOMLEFT", face, "BOTTOMLEFT", 1, 2)
+    cell.badgeText:SetPoint("BOTTOMRIGHT", face, "BOTTOMRIGHT", -1, 2)
+    cell.badgeText:SetJustifyH("CENTER")
+    cell.oorBadgeHost = host(face, face, base + 3)
+    cell.oorBadgeHost:SetAlpha(0)
+    cell.oorBadgeText = cell.oorBadgeHost:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    cell.oorBadgeText:SetPoint("BOTTOMLEFT", face, "BOTTOMLEFT", 1, 2)
+    cell.oorBadgeText:SetPoint("BOTTOMRIGHT", face, "BOTTOMRIGHT", -1, 2)
+    cell.oorBadgeText:SetJustifyH("CENTER")
+    -- (a pet's box is too small for words: the picture and the tooltip say it)
+    if cell.ezPet then
+        cell.badgeText:Hide()
+        cell.oorBadgeText:Hide()
+    end
 
-    local inRangeBadgeHost = CreateFrame("Frame", nil, parentFrame)
-    inRangeBadgeHost:EnableMouse(false)
-    inRangeBadgeHost:SetAllPoints(anchorTarget)
-    inRangeBadgeHost:SetAlpha(1)
-    parentFrame.inRangeBadgeHost = inRangeBadgeHost
-    parentFrame.badgeText = inRangeBadgeHost:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    parentFrame.badgeText:SetPoint("BOTTOMLEFT", anchorTarget, "BOTTOMLEFT", 1, 2)
-    parentFrame.badgeText:SetPoint("BOTTOMRIGHT", anchorTarget, "BOTTOMRIGHT", -1, 2)
-    parentFrame.badgeText:SetJustifyH("CENTER")
-    parentFrame.badgeText:SetDrawLayer("OVERLAY", 6)
+    -- (the face takes no mouse: the hover glow is shown on enter / leave)
+    local glow = cell.textHost:CreateTexture(nil, "BACKGROUND")
+    glow:SetAllPoints(cell.icon)
+    glow:SetColorTexture(1, 0.86, 0.52, 0.16)
+    glow:Hide()
+    cell.glow = glow
+    local pushed = face:CreateTexture(nil, "OVERLAY")
+    pushed:SetAllPoints(cell.icon)
+    pushed:SetColorTexture(0, 0, 0, 0.30)
+    pushed:Hide()
+    cell.pushed = pushed
 
-    local oorBadgeHost = CreateFrame("Frame", nil, parentFrame)
-    oorBadgeHost:EnableMouse(false)
-    oorBadgeHost:SetAllPoints(anchorTarget)
-    oorBadgeHost:SetAlpha(0)
-    parentFrame.oorBadgeHost = oorBadgeHost
-    parentFrame.oorBadgeText = oorBadgeHost:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    parentFrame.oorBadgeText:SetPoint("BOTTOMLEFT", anchorTarget, "BOTTOMLEFT", 1, 2)
-    parentFrame.oorBadgeText:SetPoint("BOTTOMRIGHT", anchorTarget, "BOTTOMRIGHT", -1, 2)
-    parentFrame.oorBadgeText:SetJustifyH("CENTER")
-    parentFrame.oorBadgeText:SetDrawLayer("OVERLAY", 6)
+    -- the cell's unit was changed by the header (also in combat): drawn again
+    if cell.HookScript then
+        cell:HookScript("OnAttributeChanged", function(self, name)
+            if name == "unit" then TacticalUnitBoard.UnitChanged(self) end
+        end)
+    end
+    if ns.Protectable() then TacticalUnitBoard.EnsureAuraDisplay(cell) end
+end
+
+function TacticalUnitBoard.assignCellActiveEdges(cell, show, r, g, b)
+    if not (cell and cell.activeEdges) then return end
+    for _, e in ipairs(cell.activeEdges) do
+        if show then
+            e:SetVertexColor(r or STYLE.gold[1], g or STYLE.gold[2], b or STYLE.gold[3], 1)
+            e:Show()
+        else
+            e:Hide()
+        end
+    end
+end
+
+-- a cell with nothing to show still draws its frame: a shown cell is never
+-- an invisible click target
+local function emptyLook(cell)
+    cell._isEmptySlot = true
+    cell.face:SetAlpha(1)
+    cell.border:Show(); cell.border:SetVertexColor(0.17, 0.22, 0.26, 0.90)
+    cell.innerBg:Show(); cell.innerBg:SetColorTexture(0.06, 0.09, 0.12, 0.78)
+    cell.icon:Hide(); cell.classBar:Hide()
+    cell.shadeHost:SetAlpha(0); cell.activeEdgeHost:SetAlpha(0)
+    cell.inRangeBadgeHost:SetAlpha(1); cell.oorBadgeHost:SetAlpha(0)
+    TacticalUnitBoard.assignCellActiveEdges(cell, false)
+    cell.nameText:SetText(""); cell.nameText._lastFitText = ""
+    cell.badgeText:SetText(""); cell.badgeText._lastFitText = ""
+end
+
+local function shownLook(cell)
+    cell._isEmptySlot = false
+    cell.face:SetAlpha(1)
+    cell.border:Show(); cell.border:SetVertexColor(0.17, 0.22, 0.26, 0.90)
+    cell.innerBg:Show(); cell.icon:Show(); cell.classBar:Show()
+    cell.shadeHost:SetAlpha(0); cell.activeEdgeHost:SetAlpha(1)
+    cell.inRangeBadgeHost:SetAlpha(1); cell.oorBadgeHost:SetAlpha(0)
+end
+
+-- range: alpha 1 / 0.42 on the drawn face, shade, badges, edges
+local function rangeLook(cell, raw, secret, edgesInRange, size)
+    TacticalUnitBoard.fitFontStringToWidth(cell.oorBadgeText, ns:L("BADGE_OUT_OF_RANGE"), size - 4, 9, 7)
+    cell.oorBadgeText:SetTextColor(unpack(STYLE.warn))
+    TacticalUnitBoard.boolAlpha(cell.face, raw, secret, 1.0, 0.42)
+    TacticalUnitBoard.boolAlpha(cell.shadeHost, raw, secret, 0.0, 1.0)
+    TacticalUnitBoard.boolAlpha(cell.inRangeBadgeHost, raw, secret, 1.0, 0.0)
+    TacticalUnitBoard.boolAlpha(cell.oorBadgeHost, raw, secret, 0.0, 1.0)
+    if edgesInRange then
+        TacticalUnitBoard.boolAlpha(cell.activeEdgeHost, raw, secret, 1.0, 0.0)
+    else
+        cell.activeEdgeHost:SetAlpha(0)
+    end
+    cell.icon:SetDesaturated((not secret) and raw == false)
+end
+
+-- a cleanse cell with nothing to cure: frame, class colour and name, muted
+local function idleLook(cell, state, size, badgeKey)
+    emptyLook(cell)
+    local c = cell._ezClassColor or classColor(state and state.classFile)
+    cell.classBar:Show()
+    cell.classBar:SetColorTexture(c.r, c.g, c.b, 0.6)
+    TacticalUnitBoard.fitFontStringToWidth(cell.nameText, cell._ezShortName or "", size - 4, 10, 7)
+    cell.nameText:SetTextColor(unpack(STYLE.textMuted))
+    if badgeKey then
+        TacticalUnitBoard.fitFontStringToWidth(cell.badgeText, ns:L(badgeKey), size - 4, 9, 7)
+        cell.badgeText:SetTextColor(unpack(STYLE.textMuted))
+    end
+end
+
+local function nameFor(cell, state)
+    local name = state and state.name
+    if cell.ezTarget then return "▶" .. TacticalUnitBoard.shortenUnitName(name, 3) end
+    return TacticalUnitBoard.shortenUnitName(name, 4)
+end
+
+-----------------------------------------------------------------------------
+-- Aura displays of the game (they draw what addon code can't read in combat)
+-----------------------------------------------------------------------------
+local auraAddonLoaded = false
+local function loadAuraAddon()
+    if auraAddonLoaded then return end
+    auraAddonLoaded = true
+    local load = ns.Api("C_AddOns", "LoadAddOn", "LoadAddOn")
+    if load then pcall(load, "Blizzard_AuraContainer") end
 end
 
 local CLEANSE_SLOT_TYPES = { "Poison", "Disease", "Curse", "Magic" }
 
-function TacticalUnitBoard.safeUnitStr(val)
-    if val == nil or issecretvalue(val) then return nil end
-    return val
+-- step colour curve: dispel type -> its colour
+function TacticalUnitBoard.DispelCurve()
+    if ns.dsCurve ~= nil then return ns.dsCurve or nil end
+    ns.dsCurve = false
+    local cu = _G.C_CurveUtil
+    if type(cu) ~= "table" or type(cu.CreateColorCurve) ~= "function" then return nil end
+    local ok, curve = pcall(cu.CreateColorCurve)
+    if not ok or not curve then return nil end
+    if curve.SetType and Enum and Enum.LuaCurveType then pcall(curve.SetType, curve, Enum.LuaCurveType.Step) end
+    local enum = Enum and Enum.DispelType or {}
+    local ids = { Magic = enum.Magic or 1, Curse = enum.Curse or 2, Disease = enum.Disease or 3, Poison = enum.Poison or 4 }
+    if CreateColor then
+        pcall(curve.AddPoint, curve, 0, CreateColor(0, 0, 0, 0))
+        for t, id in pairs(ids) do
+            local c = ns.DEBUFF_TYPES[t]
+            pcall(curve.AddPoint, curve, id, CreateColor(c.r, c.g, c.b, 1))
+        end
+    end
+    ns.dsCurve = curve
+    return curve
 end
 
-function ns:ConfigureCleanseCellAuraContainer(cell, unit)
-    if not cell or not unit then return end
-    if InCombatLockdown and InCombatLockdown() then return end
-
-    if not self.dsCurve and self.UpdateDispelColorCurve then
-        self:UpdateDispelColorCurve()
+local function cleanseFilters()
+    local types = ns.Book.model.dispelTypes or {}
+    local out = {}
+    for _, t in ipairs(CLEANSE_SLOT_TYPES) do
+        out[t] = types[t] and { includeDispelTypes = { [t] = true } } or { includeDispelTypes = {} }
     end
-
-    local state = self.unitStates and self.unitStates[unit]
-    local rawName = UnitName and select(1, pcall(UnitName, unit)) and UnitName(unit) or nil
-    local uName = TacticalUnitBoard.safeUnitStr(rawName) or (state and state.name) or unit
-    local shortName = (unit == "target")
-        and ("▶" .. TacticalUnitBoard.shortenUnitName(uName, 3))
-        or TacticalUnitBoard.shortenUnitName(uName, 4)
-
-    local classFile = (state and state.classFile) or nil
-    if not classFile and UnitClass then
-        local okC, _, cFile = pcall(UnitClass, unit)
-        if okC then classFile = TacticalUnitBoard.safeUnitStr(cFile) end
-    end
-    classFile = classFile or "PRIEST"
-    local classColor = (RAID_CLASS_COLORS and classFile and RAID_CLASS_COLORS[classFile])
-        or { r = ACCENT_R, g = ACCENT_G, b = ACCENT_B }
-
-    local size = ns:GetCellSize()
-    local filtersByType = {}
-    local badgeByType = {}
-    local filterParts = { tostring(unit) }
-    -- name and class colour are updated on the existing buttons (below), so a
-    -- new container is only made when the size or the dispel badges change
-    local visualParts = { tostring(size) }
-
-    for _, dType in ipairs(CLEANSE_SLOT_TYPES) do
-        local cureEntry = self.activeDispelTypes and self.activeDispelTypes[dType]
-        if cureEntry then
-            filtersByType[dType] = {
-                includeDispelTypes = { [dType] = true },
-                excludeSpellIDs = {},
-            }
-            local hasRightClick = (cureEntry.buttonSlot == 2)
-            local badgeFmt = hasRightClick and self:L("BADGE_DISPEL_R") or self:L("BADGE_DISPEL_L")
-            badgeByType[dType] = string.format(badgeFmt, self:L("SHORT_" .. dType))
-            filterParts[#filterParts + 1] = dType .. ":1"
-        else
-            filtersByType[dType] = {
-                includeDispelTypes = {},
-                excludeSpellIDs = {},
-            }
-            badgeByType[dType] = ""
-            filterParts[#filterParts + 1] = dType .. ":0"
-        end
-        visualParts[#visualParts + 1] = dType .. "=" .. badgeByType[dType]
-    end
-
-    local visualSig = table.concat(visualParts, "|")
-    -- who the cell shows now (also read by aura buttons made later)
-    cell._ezscShortName, cell._ezscClassColor = shortName, classColor
-    for _, part in ipairs(cell._ezscAuraParts or {}) do
-        pcall(part.name.SetText, part.name, shortName)
-        pcall(part.bar.SetColorTexture, part.bar, classColor.r, classColor.g, classColor.b, 1)
-    end
-    local filterSig = table.concat(filterParts, "|")
-    local restricted = self.IsAuraDataRestricted and self:IsAuraDataRestricted() or false
-
-    if not cell.auraContainer or (cell._ezscVisualSig ~= visualSig and not restricted) then
-        if cell.auraContainer then
-            pcall(cell.auraContainer.SetEnabled, cell.auraContainer, false)
-            pcall(cell.auraContainer.SetShown, cell.auraContainer, false)
-            cell.auraContainer:ClearAllPoints()
-            cell.auraContainer = nil
-        end
-        cell._ezscAuraParts = {}
-
-        TacticalUnitBoard.prepareAuraContainerLoaded()
-        local okAC, acVal = pcall(CreateFrame, "AuraContainer", nil, cell, "CustomAuraContainerTemplate")
-        if not okAC or not acVal or type(acVal.AddAuraSlot) ~= "function" then
-            return
-        end
-        acVal:EnableMouse(false)
-        acVal:SetAllPoints(cell)
-
-        local preserveStyle = (Enum and Enum.CustomAuraButtonDispelTypeTextureStyle and Enum.CustomAuraButtonDispelTypeTextureStyle.PreserveAsset) or 0
-
-        for entryIndex, dType in ipairs(CLEANSE_SLOT_TYPES) do
-            local slotKey = "EZBC_DISPEL_" .. dType
-            local dtVal = ns.DEBUFF_TYPES[dType] or { r = 0.24, g = 0.82, b = 0.42 }
-            local slotBadge = badgeByType[dType] or ""
-            local cureEntry = self.activeDispelTypes and self.activeDispelTypes[dType]
-            local hasPrimarySlot = cureEntry and (cureEntry.buttonSlot == 1)
-            local slotLevelOffset = (hasPrimarySlot and 10 or 2) + (5 - entryIndex)
-            local slotFilter = filtersByType[dType] or { includeDispelTypes = {} }
-
-            pcall(
-                acVal.AddAuraSlot,
-                acVal,
-                slotKey,
-                "HARMFUL",
-                {
-                    sortMethod = 0,
-                    sortDirection = 0,
-                    candidateFilters = slotFilter,
-                    initializeFrame = function(ab)
-                        ab:EnableMouse(false)
-                        ab:ClearAllPoints()
-                        ab:SetPoint("CENTER", cell, "CENTER", 0, 0)
-                        ab:SetSize(size, size)
-                        ab:SetFrameLevel(cell:GetFrameLevel() + slotLevelOffset)
-
-                        local border = ab:CreateTexture(nil, "BACKGROUND")
-                        border:ClearAllPoints()
-                        border:SetAllPoints(ab)
-                        border:SetColorTexture(1, 1, 1, 1)
-                        border:Show()
-
-                        if ab.ClearDispelTypeTextures and ab.AddDispelTypeTexture and ns.dsCurve then
-                            ab:ClearDispelTypeTextures()
-                            ab:AddDispelTypeTexture(border, {
-                                showIcon = false,
-                                showWhenHarmful = true,
-                                showWhenHelpful = false,
-                                showWithoutDispelType = false,
-                                style = preserveStyle,
-                                customDispelColorCurve = ns.dsCurve,
-                            })
-                        else
-                            border:SetColorTexture(dtVal.r, dtVal.g, dtVal.b, 1)
-                        end
-
-                        local bg = ab:CreateTexture(nil, "BORDER")
-                        bg:SetPoint("TOPLEFT", ab, "TOPLEFT", 2, -2)
-                        bg:SetPoint("BOTTOMRIGHT", ab, "BOTTOMRIGHT", -2, 2)
-                        bg:SetColorTexture(0.06, 0.09, 0.12, 0.90)
-
-                        local icon = ab:CreateTexture(nil, "ARTWORK")
-                        icon:SetPoint("TOPLEFT", ab, "TOPLEFT", 2, -2)
-                        icon:SetPoint("BOTTOMRIGHT", ab, "BOTTOMRIGHT", -2, 2)
-                        icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-                        if ab.SetIcon then
-                            ab:SetIcon(icon)
-                        end
-
-                        local classBar = ab:CreateTexture(nil, "OVERLAY")
-                        classBar:SetPoint("TOPLEFT", ab, "TOPLEFT", 2, -2)
-                        classBar:SetPoint("TOPRIGHT", ab, "TOPRIGHT", -2, -2)
-                        classBar:SetHeight(3)
-                        classBar:SetColorTexture(classColor.r, classColor.g, classColor.b, 1)
-
-                        local nameText = ab:CreateFontString(nil, "OVERLAY")
-                        nameText:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
-                        nameText:SetPoint("TOPLEFT", ab, "TOPLEFT", 1, -5)
-                        nameText:SetPoint("TOPRIGHT", ab, "TOPRIGHT", -1, -5)
-                        nameText:SetJustifyH("CENTER")
-                        nameText:SetWordWrap(false)
-                        nameText:SetTextColor(unpack(STYLE.textMain))
-                        nameText:SetText(cell._ezscShortName or shortName)
-                        nameText:SetShown(size > ns.SMALL_CELL_SIZE)
-                        local c = cell._ezscClassColor or classColor
-                        classBar:SetColorTexture(c.r, c.g, c.b, 1)
-                        cell._ezscAuraParts = cell._ezscAuraParts or {}
-                        table.insert(cell._ezscAuraParts, { name = nameText, bar = classBar })
-
-                        local badgeText = ab:CreateFontString(nil, "OVERLAY")
-                        badgeText:SetFont(STANDARD_TEXT_FONT, 8, "OUTLINE")
-                        badgeText:SetPoint("BOTTOMLEFT", ab, "BOTTOMLEFT", 1, 2)
-                        badgeText:SetPoint("BOTTOMRIGHT", ab, "BOTTOMRIGHT", -1, 2)
-                        badgeText:SetJustifyH("CENTER")
-                        badgeText:SetWordWrap(false)
-                        badgeText:SetTextColor(1, 0.95, 0.85)
-                        badgeText:SetText(slotBadge)
-                    end,
-                }
-            )
-        end
-
-        pcall(acVal.SetUnit, acVal, unit)
-        pcall(acVal.SetShown, acVal, true)
-        pcall(acVal.SetEnabled, acVal, true)
-
-        cell.auraContainer = acVal
-        cell.auraContainerConfiguredUnit = unit
-        cell._ezscVisualSig = visualSig
-        cell._ezscFilterSig = filterSig
-        return
-    end
-
-    if cell._ezscFilterSig ~= filterSig then
-        local acVal = cell.auraContainer
-        if acVal.SetAuraSlotCandidateFilters then
-            for _, dType in ipairs(CLEANSE_SLOT_TYPES) do
-                local slotKey = "EZBC_DISPEL_" .. dType
-                pcall(acVal.SetAuraSlotCandidateFilters, acVal, slotKey, filtersByType[dType] or { includeDispelTypes = {} })
-            end
-        end
-        if acVal.SetUnit then
-            pcall(acVal.SetUnit, acVal, unit)
-        end
-        if acVal.SetShown then
-            pcall(acVal.SetShown, acVal, true)
-        end
-        if acVal.SetEnabled then
-            pcall(acVal.SetEnabled, acVal, true)
-        end
-        cell.auraContainerConfiguredUnit = unit
-        cell._ezscFilterSig = filterSig
-    end
+    return out
 end
 
--- Buff cells: in combat the aura lists cannot be read, so the scan keeps the last
--- answer. Each buff cell gets one engine aura container (made once, reused) with a
--- single HELPFUL slot that matches every spell ID of the buff the cell is about.
--- While that buff is on the unit the engine shows a "buff present" button over the
--- cell; when it is gone the button disappears and the cell's own "missing" look shows.
-local BUFF_OVERLAY_SLOT = "EZBC_BUFF_PRESENT"
-
-local function buildBuffOverlayFilter(buffDef)
-    local ids = {}
-    local hasAny = false
-    for spellID in pairs(buffDef and buffDef.satisfiedByIDs or {}) do
-        if type(spellID) == "number" then
-            ids[spellID] = true
-            hasAny = true
-        end
-    end
-    if not hasAny then return nil end
-    return { includeSpellIDs = ids, excludeSpellIDs = {} }
+local function cleanseBadge(t)
+    local entry = (ns.Book.model.dispelTypes or {})[t]
+    if not entry then return "" end
+    local fmt = (entry.buttonSlot == 2) and ns:L("BADGE_DISPEL_R") or ns:L("BADGE_DISPEL_L")
+    return string.format(fmt, ns:L("SHORT_" .. t))
 end
 
-function TacticalUnitBoard.setBuffOverlayAlpha(cell, alpha)
-    local acVal = cell and cell.buffAuraContainer
-    if acVal then
-        pcall(acVal.SetAlpha, acVal, alpha)
-    end
+local function newContainer(cell)
+    loadAuraAddon()
+    local ok, ac = pcall(CreateFrame, "AuraContainer", nil, cell.face, "CustomAuraContainerTemplate")
+    if not ok or not ac or type(ac.AddAuraSlot) ~= "function" then return nil end
+    ac:EnableMouse(false)
+    ac:SetAllPoints(cell.face)
+    return ac
 end
 
--- name / class colour / size on the "present" buttons; only touched when something changed
-function TacticalUnitBoard.syncBuffOverlayParts(cell)
-    if not cell or not cell._ezscBuffParts then return end
-    local shortName = cell._ezscBuffShortName or ""
-    local c = cell._ezscBuffClassColor or { r = ACCENT_R, g = ACCENT_G, b = ACCENT_B }
-    local showName = ns:GetCellSize() > ns.SMALL_CELL_SIZE
-    for _, part in ipairs(cell._ezscBuffParts) do
-        if part.shownName ~= shortName then
-            if pcall(part.name.SetText, part.name, shortName) then part.shownName = shortName end
-        end
-        if part.shownColor ~= c then
-            if pcall(part.bar.SetColorTexture, part.bar, c.r, c.g, c.b, 1) then part.shownColor = c end
-        end
-        if part.nameShown ~= showName then
-            if pcall(part.name.SetShown, part.name, showName) then part.nameShown = showName end
-        end
-    end
+-- the parts drawn by an aura button that follow the cell (name, class colour, badge)
+local function auraTexts(cell, ab, badge, level)
+    local classBar = ab:CreateTexture(nil, "OVERLAY")
+    classBar:SetPoint("TOPLEFT", ab, "TOPLEFT", 2, -2)
+    classBar:SetPoint("TOPRIGHT", ab, "TOPRIGHT", -2, -2)
+    classBar:SetHeight(3)
+    local nameText = ab:CreateFontString(nil, "OVERLAY")
+    nameText:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
+    nameText:SetPoint("TOPLEFT", ab, "TOPLEFT", 1, -5)
+    nameText:SetPoint("TOPRIGHT", ab, "TOPRIGHT", -1, -5)
+    nameText:SetJustifyH("CENTER")
+    nameText:SetWordWrap(false)
+    nameText:SetTextColor(unpack(STYLE.textMain))
+    local badgeText = ab:CreateFontString(nil, "OVERLAY")
+    badgeText:SetFont(STANDARD_TEXT_FONT, 8, "OUTLINE")
+    badgeText:SetPoint("BOTTOMLEFT", ab, "BOTTOMLEFT", 1, 2)
+    badgeText:SetPoint("BOTTOMRIGHT", ab, "BOTTOMRIGHT", -1, 2)
+    badgeText:SetJustifyH("CENTER")
+    badgeText:SetWordWrap(false)
+    local part = { name = nameText, bar = classBar, badge = badgeText, badgeKey = badge }
+    cell._ezAuraParts = cell._ezAuraParts or {}
+    cell._ezAuraParts[#cell._ezAuraParts + 1] = part
+    -- the cell's present name and colour
+    local c = cell._ezClassColor or classColor(nil)
+    classBar:SetColorTexture(c.r, c.g, c.b, 1)
+    nameText:SetText(cell._ezShortName or "")
+    nameText:SetShown(cellSize(cell) > ns.SMALL_CELL_SIZE)
+    badgeText:SetShown(not cell.ezPet)
+    return part
 end
 
-function ns:ConfigureBuffCellAuraContainer(cell, unit, buffDef)
-    if not cell or not unit then return end
-    if InCombatLockdown and InCombatLockdown() then return end
-
-    local acVal = cell.buffAuraContainer
-    if not acVal then
-        if cell._ezscBuffContainerFailed then return end
-        -- an empty spell list might match every buff, so the container is only made
-        -- once there is a buff to follow
-        local firstFilter = buildBuffOverlayFilter(buffDef)
-        if not firstFilter then return end
-
-        TacticalUnitBoard.prepareAuraContainerLoaded()
-        local okAC, made = pcall(CreateFrame, "AuraContainer", nil, cell, "CustomAuraContainerTemplate")
-        if not okAC or not made or type(made.AddAuraSlot) ~= "function" then
-            cell._ezscBuffContainerFailed = true
-            return
-        end
-        made:EnableMouse(false)
-        made:SetAllPoints(cell)
-        made:SetAlpha(0)
-        cell._ezscBuffParts = {}
-
-        local okSlot = pcall(made.AddAuraSlot, made, BUFF_OVERLAY_SLOT, "HELPFUL", {
-            sortMethod = 0,
-            sortDirection = 0,
-            candidateFilters = firstFilter,
+local function buildCleanseContainer(cell)
+    local ac = newContainer(cell)
+    if not ac then return nil end
+    local curve = TacticalUnitBoard.DispelCurve()
+    local filters = cleanseFilters()
+    local style = Enum and Enum.CustomAuraButtonDispelTypeTextureStyle and Enum.CustomAuraButtonDispelTypeTextureStyle.PreserveAsset or 0
+    for index, t in ipairs(CLEANSE_SLOT_TYPES) do
+        local slotKey = "EZBC_DISPEL_" .. t
+        local color = ns.DEBUFF_TYPES[t]
+        pcall(ac.AddAuraSlot, ac, slotKey, "HARMFUL", {
+            sortMethod = 0, sortDirection = 0,
+            candidateFilters = filters[t],
             initializeFrame = function(ab)
                 ab:EnableMouse(false)
                 ab:ClearAllPoints()
-                ab:SetAllPoints(cell)
-                ab:SetFrameLevel(cell:GetFrameLevel() + 12)
-
-                -- same look as the cell's own "buff OK" state
+                ab:SetAllPoints(cell.face)
+                local entry = (ns.Book.model.dispelTypes or {})[t]
+                ab:SetFrameLevel(cell.face:GetFrameLevel() + ((entry and entry.buttonSlot == 1) and 10 or 2) + (5 - index))
                 local border = ab:CreateTexture(nil, "BACKGROUND")
                 border:SetAllPoints(ab)
-                border:SetColorTexture(0.17, 0.22, 0.26, 0.90)
-
-                local icon = ab:CreateTexture(nil, "ARTWORK", nil, 0)
+                border:SetColorTexture(1, 1, 1, 1)
+                if ab.ClearDispelTypeTextures and ab.AddDispelTypeTexture and curve then
+                    ab:ClearDispelTypeTextures()
+                    ab:AddDispelTypeTexture(border, {
+                        showIcon = false, showWhenHarmful = true, showWhenHelpful = false,
+                        showWithoutDispelType = false, style = style, customDispelColorCurve = curve,
+                    })
+                else
+                    border:SetColorTexture(color.r, color.g, color.b, 1)
+                end
+                local bg = ab:CreateTexture(nil, "BORDER")
+                bg:SetPoint("TOPLEFT", ab, "TOPLEFT", 2, -2)
+                bg:SetPoint("BOTTOMRIGHT", ab, "BOTTOMRIGHT", -2, 2)
+                bg:SetColorTexture(0.06, 0.09, 0.12, 0.90)
+                local icon = ab:CreateTexture(nil, "ARTWORK")
                 icon:SetPoint("TOPLEFT", ab, "TOPLEFT", 2, -2)
                 icon:SetPoint("BOTTOMRIGHT", ab, "BOTTOMRIGHT", -2, 2)
                 icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-                if ab.SetIcon then
-                    ab:SetIcon(icon)
-                end
-
-                local tint = ab:CreateTexture(nil, "ARTWORK", nil, 1)
-                tint:SetPoint("TOPLEFT", ab, "TOPLEFT", 2, -2)
-                tint:SetPoint("BOTTOMRIGHT", ab, "BOTTOMRIGHT", -2, 2)
-                tint:SetColorTexture(0.06, 0.09, 0.12, 0.78)
-
-                local textLevelHost = ab
-                if ab.SetDurationCooldown then
-                    local okCD, cd = pcall(CreateFrame, "Cooldown", nil, ab, "CooldownFrameTemplate")
-                    if okCD and cd then
-                        cd:SetPoint("TOPLEFT", ab, "TOPLEFT", 2, -2)
-                        cd:SetPoint("BOTTOMRIGHT", ab, "BOTTOMRIGHT", -2, 2)
-                        if cd.SetDrawEdge then cd:SetDrawEdge(false) end
-                        if cd.SetReverse then cd:SetReverse(true) end
-                        if cd.SetHideCountdownNumbers then cd:SetHideCountdownNumbers(true) end
-                        cd:EnableMouse(false)
-                        pcall(ab.SetDurationCooldown, ab, cd)
-                        -- name and badge stay above the swipe
-                        local textHost = CreateFrame("Frame", nil, ab)
-                        textHost:SetAllPoints(ab)
-                        textHost:EnableMouse(false)
-                        textHost:SetFrameLevel(cd:GetFrameLevel() + 1)
-                        textLevelHost = textHost
-                    end
-                end
-
-                local c = cell._ezscBuffClassColor or { r = ACCENT_R, g = ACCENT_G, b = ACCENT_B }
-                local classBar = textLevelHost:CreateTexture(nil, "OVERLAY")
-                classBar:SetPoint("TOPLEFT", ab, "TOPLEFT", 2, -2)
-                classBar:SetPoint("TOPRIGHT", ab, "TOPRIGHT", -2, -2)
-                classBar:SetHeight(3)
-                classBar:SetColorTexture(c.r, c.g, c.b, 1)
-
-                local shortName = cell._ezscBuffShortName or ""
-                local showName = ns:GetCellSize() > ns.SMALL_CELL_SIZE
-                local nameText = textLevelHost:CreateFontString(nil, "OVERLAY")
-                nameText:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
-                nameText:SetPoint("TOPLEFT", ab, "TOPLEFT", 1, -5)
-                nameText:SetPoint("TOPRIGHT", ab, "TOPRIGHT", -1, -5)
-                nameText:SetJustifyH("CENTER")
-                nameText:SetWordWrap(false)
-                nameText:SetTextColor(unpack(STYLE.textMain))
-                nameText:SetText(shortName)
-                nameText:SetShown(showName)
-
-                local badgeText = textLevelHost:CreateFontString(nil, "OVERLAY")
-                badgeText:SetFont(STANDARD_TEXT_FONT, 8, "OUTLINE")
-                badgeText:SetPoint("BOTTOMLEFT", ab, "BOTTOMLEFT", 1, 2)
-                badgeText:SetPoint("BOTTOMRIGHT", ab, "BOTTOMRIGHT", -1, 2)
-                badgeText:SetJustifyH("CENTER")
-                badgeText:SetWordWrap(false)
-                badgeText:SetTextColor(ACCENT_R, ACCENT_G, ACCENT_B)
-                badgeText:SetText(ns:L("BADGE_BUFF_OK"))
-
-                cell._ezscBuffParts = cell._ezscBuffParts or {}
-                table.insert(cell._ezscBuffParts, {
-                    name = nameText, bar = classBar,
-                    shownName = shortName, shownColor = c, nameShown = showName,
-                })
+                if ab.SetIcon then ab:SetIcon(icon) end
+                local part = auraTexts(cell, ab, t)
+                part.badge:SetTextColor(1, 0.95, 0.85)
+                part.badge:SetText(cleanseBadge(t))
             end,
         })
-        if not okSlot then
-            pcall(made.SetEnabled, made, false)
-            pcall(made.SetShown, made, false)
-            cell._ezscBuffContainerFailed = true
+    end
+    pcall(ac.SetShown, ac, true)
+    pcall(ac.SetEnabled, ac, true)
+    cell._ezFilterSig = nil
+    return ac
+end
+
+-- buffs in combat: a container per buff the cell's left click can cast,
+-- showing the game's "present" picture over the cell's "missing" look
+local function overlayFilter(def)
+    local ids, any = {}, false
+    for id in pairs(def and def.ids or {}) do
+        ids[id] = true
+        any = true
+    end
+    if not any then return nil end
+    return { includeSpellIDs = ids }
+end
+
+local function buildOverlay(cell, def)
+    local filter = overlayFilter(def)
+    if not filter then return nil end
+    local ac = newContainer(cell)
+    if not ac then return nil end
+    ac:SetAlpha(0)
+    local ok = pcall(ac.AddAuraSlot, ac, "EZBC_BUFF_PRESENT", "HELPFUL", {
+        sortMethod = 0, sortDirection = 0, candidateFilters = filter,
+        initializeFrame = function(ab)
+            ab:EnableMouse(false)
+            ab:ClearAllPoints()
+            ab:SetAllPoints(cell.face)
+            ab:SetFrameLevel(cell.face:GetFrameLevel() + 12)
+            local border = ab:CreateTexture(nil, "BACKGROUND")
+            border:SetAllPoints(ab)
+            border:SetColorTexture(0.17, 0.22, 0.26, 0.90)
+            local icon = ab:CreateTexture(nil, "ARTWORK", nil, 0)
+            icon:SetPoint("TOPLEFT", ab, "TOPLEFT", 2, -2)
+            icon:SetPoint("BOTTOMRIGHT", ab, "BOTTOMRIGHT", -2, 2)
+            icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+            if ab.SetIcon then ab:SetIcon(icon) end
+            local tint = ab:CreateTexture(nil, "ARTWORK", nil, 1)
+            tint:SetPoint("TOPLEFT", ab, "TOPLEFT", 2, -2)
+            tint:SetPoint("BOTTOMRIGHT", ab, "BOTTOMRIGHT", -2, 2)
+            tint:SetColorTexture(0.06, 0.09, 0.12, 0.78)
+            if ab.SetDurationCooldown then
+                local okCd, cd = pcall(CreateFrame, "Cooldown", nil, ab, "CooldownFrameTemplate")
+                if okCd and cd then
+                    cd:SetPoint("TOPLEFT", ab, "TOPLEFT", 2, -2)
+                    cd:SetPoint("BOTTOMRIGHT", ab, "BOTTOMRIGHT", -2, 2)
+                    if cd.SetDrawEdge then cd:SetDrawEdge(false) end
+                    if cd.SetReverse then cd:SetReverse(true) end
+                    if cd.SetHideCountdownNumbers then cd:SetHideCountdownNumbers(true) end
+                    cd:EnableMouse(false)
+                    pcall(ab.SetDurationCooldown, ab, cd)
+                end
+            end
+            local part = auraTexts(cell, ab, "OK")
+            part.badge:SetTextColor(ACCENT_R, ACCENT_G, ACCENT_B)
+            part.badge:SetText(ns:L("BADGE_BUFF_OK"))
+        end,
+    })
+    if not ok then
+        pcall(ac.SetEnabled, ac, false)
+        pcall(ac.SetShown, ac, false)
+        return nil
+    end
+    pcall(ac.SetShown, ac, true)
+    pcall(ac.SetEnabled, ac, true)
+    return ac
+end
+
+-- the unit an aura display follows (out of combat; in combat only when the
+-- display is not protected, else it is hidden until combat ends)
+local function containerUnit(cell, ac, unit)
+    if not ac then return end
+    if ac._ezUnit == unit then return end
+    if Kit.InCombat() then
+        local okP, protected = pcall(ac.IsProtected, ac)
+        if not okP or protected or not pcall(ac.SetUnit, ac, unit) then
+            ac._ezUnit = "\001"
             return
         end
-
-        pcall(made.SetUnit, made, unit)
-        pcall(made.SetShown, made, true)
-        pcall(made.SetEnabled, made, true)
-        cell.buffAuraContainer = made
-        cell._ezscBuffUnit = unit
-        cell._ezscBuffFilterKey = buffDef.key
-        return
-    end
-
-    local wantKey = buffDef and buffDef.key
-    if wantKey and cell._ezscBuffFilterKey ~= wantKey then
-        local newFilter = buildBuffOverlayFilter(buffDef)
-        local okF = newFilter and acVal.SetAuraSlotCandidateFilters
-            and pcall(acVal.SetAuraSlotCandidateFilters, acVal, BUFF_OVERLAY_SLOT, newFilter)
-        -- unknown key = the overlay is not used until a filter could be set
-        cell._ezscBuffFilterKey = okF and wantKey or nil
-    end
-    if cell._ezscBuffUnit ~= unit then
-        pcall(acVal.SetUnit, acVal, unit)
-        pcall(acVal.SetShown, acVal, true)
-        pcall(acVal.SetEnabled, acVal, true)
-        cell._ezscBuffUnit = unit
-    end
-end
-
--- a left click without Alt or Shift runs a buff cell's cast sequence (Alt-left targets,
--- Shift-left does nothing; a buff picked with Ctrl + wheel in combat is a plain spell)
-local function clickRunsSequence(cell, button)
-    return cell.ezSeqSteps ~= nil and not cell.ezPickedLeft and button == "LeftButton"
-        and not (IsAltKeyDown and IsAltKeyDown()) and not (IsShiftKeyDown and IsShiftKeyDown())
-end
-
-function TacticalUnitBoard.buildSecureSlotButton(unitBoardFrame, frameName, sectionRole)
-    local b = CreateFrame("Button", frameName, unitBoardFrame, "SecureUnitButtonTemplate")
-    b:SetSize(36, 36)
-    b:RegisterForClicks("AnyUp")
-    b:EnableMouseWheel(true)
-    b.sectionRole = sectionRole
-
-    b.border = b:CreateTexture(nil, "BACKGROUND")
-    b.border:SetAllPoints()
-    b.border:SetTexture("Interface\\Buttons\\WHITE8X8")
-    b.border:SetVertexColor(0.17, 0.22, 0.26, 0.90)
-    b.border:SetDrawLayer("BACKGROUND", 0)
-
-    b.icon = b:CreateTexture(nil, "ARTWORK")
-    b.icon:SetPoint("TOPLEFT", 2, -2)
-    b.icon:SetPoint("BOTTOMRIGHT", -2, 2)
-    b.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-    b.icon:SetTexture(DEFAULT_SLOT_ICON)
-
-    b.innerBg = b:CreateTexture(nil, "ARTWORK")
-    b.innerBg:SetPoint("TOPLEFT", 2, -2)
-    b.innerBg:SetPoint("BOTTOMRIGHT", -2, 2)
-    b.innerBg:SetColorTexture(0.06, 0.09, 0.12, 0.55)
-
-    b.classBar = b:CreateTexture(nil, "OVERLAY")
-    b.classBar:SetPoint("TOPLEFT", 2, -2)
-    b.classBar:SetPoint("TOPRIGHT", -2, -2)
-    b.classBar:SetHeight(3)
-    b.classBar:SetColorTexture(ACCENT_R, ACCENT_G, ACCENT_B, 1)
-
-    -- cooldown of the spell a left click casts, the global cooldown too (like the action
-    -- bars): over the icon, under the name, badges, range shade and the buff overlay
-    local cd = CreateFrame("Cooldown", nil, b, "CooldownFrameTemplate")
-    cd:SetAllPoints(b.icon)
-    cd:EnableMouse(false)
-    if cd.SetDrawEdge then cd:SetDrawEdge(false) end
-    -- (no finish flash: it would go off on every cell after each global cooldown)
-    if cd.SetDrawBling then cd:SetDrawBling(false) end
-    if cd.SetHideCountdownNumbers then cd:SetHideCountdownNumbers(false) end
-    cd:Hide()
-    b.cooldown = cd
-
-    TacticalUnitBoard.buildSlotVisualHostsOnFrame(b, b)
-
-    local baseLevel = b:GetFrameLevel()
-    cd:SetFrameLevel(baseLevel + 1)
-    for _, host in ipairs({ b.shadeHost, b.activeEdgeHost, b.textHost, b.inRangeBadgeHost, b.oorBadgeHost }) do
-        host:SetFrameLevel(baseLevel + 2)
-    end
-
-    local glow = b:CreateTexture(nil, "HIGHLIGHT")
-    glow:SetAllPoints(b.icon)
-    glow:SetColorTexture(1, 0.86, 0.52, 0.16)
-    b.glow = glow
-
-    local pushed = b:CreateTexture(nil, "OVERLAY")
-    pushed:SetAllPoints(b.icon)
-    pushed:SetColorTexture(0, 0, 0, 0.30)
-    if b.SetPushedTexture then b:SetPushedTexture(pushed) else pushed:Hide() end
-    b.pushed = pushed
-
-    b:SetScript("OnMouseWheel", function(self, delta)
-        if not IsControlKeyDown() then return end
-        if self.sectionRole == "BUFF" and self.unit and InCombatLockdown and InCombatLockdown() then
-            if DEFAULT_CHAT_FRAME then DEFAULT_CHAT_FRAME:AddMessage("|cff5CE0B8EzWoW - Spell Control:|r " .. ns:L("MSG_COMBAT_BLOCKED")) end
-            return
-        end
-        if self.sectionRole == "BUFF" and self.unit then
-            if ns:CycleUnitLeftClickBuff(self.unit, delta) then
-                TacticalUnitBoard.presentCellTooltip(self, true)
-            end
-        end
-    end)
-
-    if sectionRole == "BUFF" then
-        -- called by the secure Ctrl + wheel snippet in combat (ns:InstallCombatWheel)
-        b.EzwCombatWheelPick = function(self, index)
-            ns:OnCombatWheelPick(self, index)
-        end
-    end
-
-    -- the cast a click sends is told apart from the same spell cast elsewhere
-    -- (ns:OnSequenceCastSent, Modules/SecureAttributes.lua)
-    b:SetScript("PreClick", function(self, button)
-        if ns.NoteSequenceClick then
-            ns:NoteSequenceClick(clickRunsSequence(self, button) and self or nil)
-        end
-    end)
-
-    b:SetScript("PostClick", function(self, button)
-        -- a left click ran the cell's cast sequence: the game now holds its place
-        if clickRunsSequence(self, button) then
-            self.ezSeqRan = true
-        end
-        local unit = self.unit
-        local function syncAfterClick()
-            if unit and safeVal(UnitExists(unit)) then
-                ns:ScanUnitState(unit)
-                ns:UpdateSingleUnitCell(unit)
-            end
-            if self._isHovered and self:IsMouseOver() then
-                TacticalUnitBoard.presentCellTooltip(self, true)
-            end
-        end
-        if C_Timer and C_Timer.After then
-            C_Timer.After(0.05, syncAfterClick)
-            C_Timer.After(0.20, syncAfterClick)
-        else
-            syncAfterClick()
-        end
-    end)
-
-    b:SetScript("OnEnter", function(self)
-        self._isHovered = true
-        if self.unit and not (InCombatLockdown and InCombatLockdown()) then
-            local stateEntry = ns:ScanUnitState(self.unit)
-            if self.sectionRole == "CLEANSE" then
-                ns:ApplyCleanseCellSecureAttributes(self, self.unit, stateEntry)
-            else
-                ns:ApplyBuffCellSecureAttributes(self, self.unit, stateEntry)
-            end
-            ns:UpdateSingleUnitCellVisualOnly(self)
-        end
-        TacticalUnitBoard.presentCellTooltip(self, true)
-    end)
-    b:SetScript("OnLeave", function(self)
-        self._isHovered = false
-        self._lastTipSig = nil
-        if GameTooltip and GameTooltip:IsOwned(self) then
-            GameTooltip:Hide()
-        end
-    end)
-
-    b:Hide()
-    return b
-end
-
--- Ctrl + wheel on a buff cell in combat: the handler above cannot change the click
--- then, so a secure snippet turns the left-click buff through the choices stored on
--- the cell out of combat (ezw-n, ezw-1..n, ezw-i; Modules/SecureAttributes.lua) and
--- tells the cell which one it took. Out of combat it leaves the wheel to the handler.
-local COMBAT_WHEEL_SNIPPET = [[
-    if not IsControlKeyDown() or not PlayerInCombat() then return end
-    local n = tonumber(self:GetAttribute("ezw-n")) or 0
-    if n < 2 then return false end
-    local i = tonumber(self:GetAttribute("ezw-i")) or 1
-    if (offset or -1) < 0 then
-        i = (i % n) + 1
     else
-        i = ((i - 2) % n) + 1
+        pcall(ac.SetUnit, ac, unit)
     end
-    local cast = self:GetAttribute("ezw-" .. i)
-    if not cast then return false end
-    self:SetAttribute("ezw-i", i)
-    self:SetAttribute("type1", "spell")
-    self:SetAttribute("spell1", cast)
-    self:SetAttribute("ctrl-type1", "spell")
-    self:SetAttribute("ctrl-spell1", cast)
-    self:CallMethod("EzwCombatWheelPick", i)
-    return false
-]]
+    ac._ezUnit = unit
+end
 
-function ns:InstallCombatWheel()
-    if self.combatWheelInstalled then return end
-    local unitBoardFrame = self.boardFrame
-    if not (unitBoardFrame and unitBoardFrame.buffCells) then return end
-    -- wrapping is a protected action: done once, out of combat
-    if InCombatLockdown and InCombatLockdown() then
-        self.combatWheelPending = true
+-- the aura displays of a cell (out of combat): made, filtered, pointed at the unit
+function TacticalUnitBoard.EnsureAuraDisplay(cell)
+    if not ns.Protectable() or not cell.face then return end
+    local unit = ns.Cells.Unit(cell)
+    if cell.ezRole == "CLEANSE" then
+        if not cell.auraContainer and not cell._ezNoContainer then
+            cell.auraContainer = buildCleanseContainer(cell)
+            if not cell.auraContainer then cell._ezNoContainer = true end
+        end
+        local ac = cell.auraContainer
+        if ac then
+            local filters = cleanseFilters()
+            local sig = ""
+            for _, t in ipairs(CLEANSE_SLOT_TYPES) do sig = sig .. t .. ((ns.Book.model.dispelTypes or {})[t] and "1" or "0") end
+            if cell._ezFilterSig ~= sig and ac.SetAuraSlotCandidateFilters then
+                for _, t in ipairs(CLEANSE_SLOT_TYPES) do
+                    pcall(ac.SetAuraSlotCandidateFilters, ac, "EZBC_DISPEL_" .. t, filters[t])
+                end
+                cell._ezFilterSig = sig
+            end
+            containerUnit(cell, ac, unit)
+        end
         return
     end
-    self.combatWheelPending = false
-    self.combatWheelInstalled = true
-    if type(SecureHandlerWrapScript) ~= "function" then return end
-    local okHeader, header = pcall(CreateFrame, "Frame", nil, UIParent, "SecureHandlerBaseTemplate")
-    if not okHeader or not header then return end
-    self.combatWheelHeader = header
-    for _, cell in ipairs(unitBoardFrame.buffCells) do
-        pcall(SecureHandlerWrapScript, cell, "OnMouseWheel", header, COMBAT_WHEEL_SNIPPET)
+    -- buff cells: one display per buff the left click may cast
+    local b = cell.bound
+    if not b then return end
+    cell.overlays = cell.overlays or {}
+    local wanted = {}
+    local function want(choice)
+        if choice and choice.def then wanted[choice.def.key] = choice.def end
+    end
+    want(b.left)
+    for _, c in ipairs(b.wheel or {}) do want(c) end
+    for _, s in ipairs(b.seq and b.seq.steps or {}) do want(s.choice) end
+    for key, def in pairs(wanted) do
+        if cell.overlays[key] == nil then
+            cell.overlays[key] = buildOverlay(cell, def) or false
+        end
+    end
+    for _, ac in pairs(cell.overlays) do
+        if ac then containerUnit(cell, ac, unit) end
     end
 end
 
-function ns:BuildTacticalUnitBoard()
-    if self.boardFrame then return self.boardFrame end
-
-    local unitBoardFrame = CreateFrame("Frame", "EzWoWSpellControlBoard", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-    unitBoardFrame:SetSize(216, 84)
-    unitBoardFrame:SetClampedToScreen(true)
-    unitBoardFrame:SetMovable(true)
-    unitBoardFrame:EnableMouse(false)
-    ns.UIKit:ApplyBackdrop(unitBoardFrame, 1, 1)
-    unitBoardFrame:SetBackdropBorderColor(0.204, 0.298, 0.357, 0.90)
-    unitBoardFrame:SetBackdropColor(0.071, 0.094, 0.122, 0.93)
-
-    if EzWoW_SpellControlDB and EzWoW_SpellControlDB.boardPoint then
-        local anchorTargetEntry = EzWoW_SpellControlDB.boardPoint
-        unitBoardFrame:ClearAllPoints()
-        unitBoardFrame:SetPoint(anchorTargetEntry[1] or "CENTER", UIParent, anchorTargetEntry[2] or "CENTER", anchorTargetEntry[3] or -260, anchorTargetEntry[4] or 60)
-    else
-        unitBoardFrame:SetPoint("CENTER", UIParent, "CENTER", -260, 60)
-    end
-
-    local titleStr = unitBoardFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    titleStr:SetPoint("TOPLEFT", 12, -8)
-    titleStr:SetDrawLayer("OVERLAY", 2)
-    titleStr:SetTextColor(ACCENT_R, ACCENT_G, ACCENT_B)
-    titleStr:SetText(self:L("BOARD_TITLE"))
-    unitBoardFrame.title = titleStr
-
-    local titleHover = CreateFrame("Frame", nil, unitBoardFrame, BackdropTemplateMixin and "BackdropTemplate" or nil)
-    titleHover:SetPoint("TOPLEFT", unitBoardFrame, "TOPLEFT", 5, -3)
-    titleHover:SetPoint("TOPRIGHT", unitBoardFrame, "TOPRIGHT", -80, -3)
-    titleHover:SetHeight(23)
-    titleHover:SetBackdrop({ edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
-    titleHover:SetBackdropBorderColor(ACCENT_R, ACCENT_G, ACCENT_B, 0)
-    titleHover:EnableMouse(true)
-    titleHover:RegisterForDrag("LeftButton")
-    titleHover:SetScript("OnDragStart", function()
-        if InCombatLockdown and InCombatLockdown() then return end
-        if not IsControlKeyDown() and (EzWoW_SpellControlDB and EzWoW_SpellControlDB.lockBoard) then return end
-        draggingTitle = true
-        unitBoardFrame:StartMoving()
-        if not hoverUI then ns:ShowHoverUI(true) end
-    end)
-    titleHover:SetScript("OnDragStop", function()
-        if not draggingTitle then return end
-        draggingTitle = false
-        unitBoardFrame:StopMovingOrSizing()
-        TacticalUnitBoard.persistBoardPosition(unitBoardFrame)
-    end)
-    titleHover:SetScript("OnEnter", function(self)
-        titleHoverSince = GetTime()
-        GameTooltip:SetOwner(self, "ANCHOR_TOPLEFT")
-        GameTooltip:SetText(ns:L("ADDON_TITLE"), ACCENT_R, ACCENT_G, ACCENT_B)
-        GameTooltip:AddLine(ns:L("TITLE_HELP_1"), 0.929, 0.957, 0.969, true)
-        GameTooltip:AddLine(ns:L("TITLE_HELP_2"), 0.655, 0.725, 0.773, true)
-        GameTooltip:AddLine(ns:L("TITLE_HELP_3"), 0.655, 0.725, 0.773, true)
-        GameTooltip:Show()
-    end)
-    titleHover:SetScript("OnLeave", function()
-        titleHoverSince = nil
-        GameTooltip:Hide()
-    end)
-    unitBoardFrame.titleHover = titleHover
-
-    local function buildToolbarControl(name, iconName, offset, tipKey, onClick)
-        local b = CreateFrame("Button", name, unitBoardFrame, BackdropTemplateMixin and "BackdropTemplate" or nil)
-        b:SetSize(23, 23)
-        b:SetPoint("TOPRIGHT", unitBoardFrame, "TOPRIGHT", offset, -3)
-        ns.UIKit:ApplyBackdrop(b)
-        b:SetBackdropColor(0.114, 0.157, 0.192, 0.92)
-        b:SetBackdropBorderColor(0.204, 0.298, 0.357, 0.95)
-
-        local icon = b:CreateTexture(nil, "ARTWORK")
-        icon:SetPoint("TOPLEFT", 3, -3)
-        icon:SetPoint("BOTTOMRIGHT", -3, 3)
-        icon:SetTexture(MEDIA_PATH .. iconName .. ".tga")
-        b.icon = icon
-
-        b:SetScript("OnEnter", function(self)
-            self:SetBackdropColor(0.16, 0.24, 0.26, 0.98)
-            self:SetBackdropBorderColor(ACCENT_R, ACCENT_G, ACCENT_B, 1)
-            GameTooltip:SetOwner(self, "ANCHOR_TOP")
-            GameTooltip:SetText(ns:L("ADDON_TITLE"), ACCENT_R, ACCENT_G, ACCENT_B)
-            GameTooltip:AddLine(ns:L(tipKey), 0.929, 0.957, 0.969, true)
-            GameTooltip:Show()
-        end)
-        b:SetScript("OnLeave", function(self)
-            self:SetBackdropColor(0.114, 0.157, 0.192, 0.92)
-            self:SetBackdropBorderColor(0.204, 0.298, 0.357, 0.95)
-            GameTooltip:Hide()
-        end)
-        b:SetScript("OnClick", onClick)
-        b:Hide()
-        return b
-    end
-
-    unitBoardFrame.foldBtn = buildToolbarControl("EzBCFoldButton", "fold", -57, "FOLD_TIP", function()
-        if not EzWoW_SpellControlDB or (InCombatLockdown and InCombatLockdown()) then return end
-        EzWoW_SpellControlDB.collapsedGroups = EzWoW_SpellControlDB.collapsedGroups or {}
-        local collapsedGroups = EzWoW_SpellControlDB.collapsedGroups
-        local allCollapsed = collapsedGroups.buff and collapsedGroups.cleanse
-        local nextState = not allCollapsed
-        collapsedGroups.buff = nextState
-        collapsedGroups.cleanse = nextState
-        EzWoW_SpellControlDB.collapsed = nextState
-        ns:LayoutBoardCells()
-        ns:RefreshSettingsTexts()
-    end)
-
-    unitBoardFrame.lockBtn = buildToolbarControl("EzBCLockButton", "unlock", -32, "LOCK_TIP", function()
-        if not EzWoW_SpellControlDB then return end
-        if InCombatLockdown and InCombatLockdown() then
-            if DEFAULT_CHAT_FRAME then DEFAULT_CHAT_FRAME:AddMessage("|cff5CE0B8EzWoW - Spell Control:|r " .. ns:L("MSG_COMBAT_BLOCKED")) end
-            return
+-- the name, colour and badges drawn on the aura buttons (pcall: refused while auras are secret)
+local function syncAuraTexts(cell)
+    local parts = cell._ezAuraParts
+    if not parts then return end
+    local c = cell._ezClassColor or classColor(nil)
+    local showName = cellSize(cell) > ns.SMALL_CELL_SIZE
+    for _, part in ipairs(parts) do
+        if part.shownName ~= cell._ezShortName and pcall(part.name.SetText, part.name, cell._ezShortName or "") then
+            part.shownName = cell._ezShortName
         end
-        EzWoW_SpellControlDB.lockBoard = not EzWoW_SpellControlDB.lockBoard
-        ns:LayoutBoardCells()
-        ns:RefreshSettingsTexts()
-    end)
-
-    unitBoardFrame.gearBtn = buildToolbarControl("EzBCSettingsButton", "gear", -6, "GEAR_TIP", function()
-        ns:ToggleSettingsWindow()
-    end)
-
-    local resize = CreateFrame("Button", "EzWoWSpellControlResizeHandle", unitBoardFrame)
-    resize:SetSize(19, 19)
-    resize:SetPoint("BOTTOMRIGHT", unitBoardFrame, "BOTTOMRIGHT", -1, 1)
-    resize:SetFrameLevel(unitBoardFrame:GetFrameLevel() + 10)
-    local resizeIcon = resize:CreateTexture(nil, "ARTWORK")
-    resizeIcon:SetAllPoints()
-    resizeIcon:SetTexture(MEDIA_PATH .. "resize.tga")
-    unitBoardFrame:SetResizable(true)
-    if unitBoardFrame.SetResizeBounds then
-        unitBoardFrame:SetResizeBounds(165, 52, 900, 900)
-    elseif unitBoardFrame.SetMinResize then
-        unitBoardFrame:SetMinResize(165, 52)
-        unitBoardFrame:SetMaxResize(900, 900)
-    end
-    resize:RegisterForDrag("LeftButton")
-    resize:SetScript("OnDragStart", function()
-        if EzWoW_SpellControlDB and not EzWoW_SpellControlDB.lockBoard and not (InCombatLockdown and InCombatLockdown()) then
-            unitBoardFrame:StartSizing("BOTTOMRIGHT")
+        if part.shownColor ~= c and pcall(part.bar.SetColorTexture, part.bar, c.r, c.g, c.b, 1) then
+            part.shownColor = c
         end
-    end)
-    resize:SetScript("OnDragStop", function()
-        unitBoardFrame:StopMovingOrSizing()
-        if not EzWoW_SpellControlDB then return end
-        local size = ns:GetCellSize()
-        EzWoW_SpellControlDB.manualWidth = math.floor(unitBoardFrame:GetWidth() + 0.5)
-        EzWoW_SpellControlDB.manualHeight = math.floor(unitBoardFrame:GetHeight() + 0.5)
-        EzWoW_SpellControlDB.columns = math.max(1, math.min(10, math.floor((EzWoW_SpellControlDB.manualWidth - 16) / (size + 4))))
-        TacticalUnitBoard.persistBoardPosition(unitBoardFrame)
-        ns:LayoutBoardCells()
-        ns:RefreshSettingsTexts()
-    end)
-    resize:Hide()
-    unitBoardFrame.resizeGrip = resize
-
-    unitBoardFrame.buffHeader = TacticalUnitBoard.buildSectionHeaderBar(unitBoardFrame, "buff")
-    unitBoardFrame.cleanseHeader = TacticalUnitBoard.buildSectionHeaderBar(unitBoardFrame, "cleanse")
-    unitBoardFrame.sectionHeaders = {
-        buff = unitBoardFrame.buffHeader,
-        cleanse = unitBoardFrame.cleanseHeader,
-    }
-    unitBoardFrame.groupHeader = unitBoardFrame.buffHeader
-
-    unitBoardFrame.buffCells = {}
-    unitBoardFrame.cleanseCells = {}
-    for index = 1, MAX_CELLS do
-        unitBoardFrame.buffCells[index] = TacticalUnitBoard.buildSecureSlotButton(unitBoardFrame, "EzWoWSpellControlCell" .. index, "BUFF")
-        unitBoardFrame.cleanseCells[index] = TacticalUnitBoard.buildSecureSlotButton(unitBoardFrame, "EzWoWCleanseSlotCell" .. index, "CLEANSE")
-    end
-    unitBoardFrame.cells = unitBoardFrame.buffCells
-
-    unitBoardFrame:HookScript("OnUpdate", function(_, elapsed)
-        elapsed = elapsed or 0
-        if not hoverUI and titleHoverSince then
-            local overTitle = unitBoardFrame.titleHover and unitBoardFrame.titleHover:IsMouseOver()
-            if not overTitle then
-                titleHoverSince = nil
-            elseif TacticalUnitBoard.titleHoverDue(titleHoverSince, GetTime(), overTitle) then
-                titleHoverSince = nil
-                ns:ShowHoverUI(true)
-            end
+        if part.nameShown ~= showName and pcall(part.name.SetShown, part.name, showName) then
+            part.nameShown = showName
         end
-        if hoverUI then
-            if draggingTitle or draggingCategory or unitBoardFrame:IsMouseOver() or (unitBoardFrame.resizeGrip and unitBoardFrame.resizeGrip:IsMouseOver()) then
-                hoverExitElapsed = 0
-            else
-                hoverExitElapsed = hoverExitElapsed + elapsed
-                if hoverExitElapsed >= 0.15 then
-                    ns:ShowHoverUI(false)
-                end
-            end
+        if part.badgeKey and part.badgeKey ~= "OK" then
+            local text = cleanseBadge(part.badgeKey)
+            if part.shownBadge ~= text and pcall(part.badge.SetText, part.badge, text) then part.shownBadge = text end
         end
-
-        if draggingCategory and not (InCombatLockdown and InCombatLockdown()) then
-            local rawX, rawY = GetCursorPosition()
-            local boardScale = unitBoardFrame:GetEffectiveScale() or 1
-            local cxVal, cyVal = rawX / boardScale, rawY / boardScale
-            if dragBadge and dragBadge:IsShown() then
-                local badgeScale = dragBadge:GetEffectiveScale() or 1
-                dragBadge:ClearAllPoints()
-                dragBadge:SetPoint("CENTER", UIParent, "BOTTOMLEFT", rawX / badgeScale, rawY / badgeScale + 16)
-            end
-            TacticalUnitBoard.prepareSectionOrder()
-            for entryIndex, entryKey in ipairs(sectionOrder) do
-                local headerBar = unitBoardFrame.sectionHeaders and unitBoardFrame.sectionHeaders[entryKey]
-                if headerBar and headerBar:IsShown() and entryKey ~= draggingCategory then
-                    local top, bottom = headerBar:GetTop(), headerBar:GetBottom()
-                    if top and bottom and cyVal <= top + 6 and cyVal >= bottom - 6 then
-                        local fromIdx
-                        for index, lookupKey in ipairs(sectionOrder) do
-                            if lookupKey == draggingCategory then
-                                fromIdx = index
-                                break
-                            end
-                        end
-                        if fromIdx and fromIdx ~= entryIndex then
-                            table.remove(sectionOrder, fromIdx)
-                            table.insert(sectionOrder, entryIndex, draggingCategory)
-                            EzWoW_SpellControlDB.sectionOrder = sectionOrder
-                            ns:LayoutBoardCells()
-                        end
-                        break
-                    end
-                end
-            end
-        end
-
-        if not EzWoW_SpellControlDB then return end
-        local targetAlpha = EzWoW_SpellControlDB.opacity or 1
-        if EzWoW_SpellControlDB.fade and not (hoverUI or draggingTitle or draggingCategory or unitBoardFrame:IsMouseOver() or (ns.settingsFrame and ns.settingsFrame:IsShown())) then
-            targetAlpha = 0
-        end
-        local alpha = unitBoardFrame:GetAlpha()
-        if math.abs(alpha - targetAlpha) > 0.005 then
-            local step = elapsed * 5
-            if alpha < targetAlpha then
-                alpha = math.min(targetAlpha, alpha + step)
-            else
-                alpha = math.max(targetAlpha, alpha - step)
-            end
-            unitBoardFrame:SetAlpha(alpha)
-        end
-    end)
-
-    self.boardFrame = unitBoardFrame
-    self:InstallCombatWheel()
-    self:LayoutBoardCells()
-    return unitBoardFrame
-end
-
-function ns:LayoutBoardCells()
-    local unitBoardFrame = self.boardFrame
-    if not unitBoardFrame or not EzWoW_SpellControlDB then return end
-    if InCombatLockdown and InCombatLockdown() then
-        self.pendingSecureUpdate = true
-        return
-    end
-
-    EzWoW_SpellControlDB.collapsedGroups = EzWoW_SpellControlDB.collapsedGroups or {
-        buff = false,
-        cleanse = false,
-        cc = false,
-    }
-    local collapsedGroups = EzWoW_SpellControlDB.collapsedGroups
-
-    local size = ns:GetCellSize()
-    local cols = math.max(1, EzWoW_SpellControlDB.columns or 5)
-    local numUnits = #self.activeUnits
-    local frameWidth = math.max(165, EzWoW_SpellControlDB.manualWidth or (16 + cols * (size + 4)))
-    cols = math.max(1, math.floor((frameWidth - 16) / (size + 4)))
-
-    local coordY = 32
-    local containsBuffSection = (#self.learnedBuffDefs > 0) or (#self.learnedDispelList == 0)
-    local containsCleanseSection = (#self.learnedDispelList > 0)
-    local locked = EzWoW_SpellControlDB.lockBoard
-
-    -- grid position of every unit; in a raid each group starts a new row
-    local gridPos, gridRows = {}, 0
-    do
-        local breaks = self.unitGroupBreaks
-        local rowIndex, colIndex = 0, 0
-        for index = 1, numUnits do
-            if index > 1 and ((breaks and breaks[index]) or colIndex >= cols) then
-                rowIndex = rowIndex + 1
-                colIndex = 0
-            end
-            gridPos[index] = { rowIndex, colIndex }
-            colIndex = colIndex + 1
-        end
-        gridRows = (numUnits > 0) and (rowIndex + 1) or 0
-    end
-
-    local function layoutUnitCellArray(cellArray, showCells)
-        for index = 1, MAX_CELLS do
-            local cell = cellArray[index]
-            local unit = showCells and self.activeUnits[index] or nil
-            if unit then
-                local rowWidget, columnIndex = gridPos[index][1], gridPos[index][2]
-                cell:ClearAllPoints()
-                cell:SetSize(size, size)
-                cell:SetPoint("TOPLEFT", unitBoardFrame, "TOPLEFT", 8 + columnIndex * (size + 4), -coordY - rowWidget * (size + 4))
-                if cell.nameText then cell.nameText:SetShown(size > ns.SMALL_CELL_SIZE) end
-                cell.unit = unit
-                cell._appliedAttrs = cell._appliedAttrs or {}
-                if cell._appliedAttrs.unit ~= unit then
-                    cell._appliedAttrs.unit = unit
-                    cell:SetAttribute("unit", unit)
-                end
-                if cell.sectionRole == "CLEANSE" then
-                    self:ConfigureCleanseCellAuraContainer(cell, unit)
-                end
-                cell:Show()
-            else
-                if cell._isHovered or (GameTooltip and GameTooltip:IsOwned(cell)) then
-                    GameTooltip:Hide()
-                end
-                cell._isHovered = false
-                cell._lastTipSig = nil
-                cell.unit = nil
-                cell:Hide()
-            end
-        end
-        if showCells and numUnits > 0 then
-            coordY = coordY + gridRows * (size + 4) + 5
-        end
-    end
-
-    local function configureHeaderBar(groupHeader, collapsed, titleText, countNum)
-        groupHeader:ClearAllPoints()
-        groupHeader:SetPoint("TOPLEFT", unitBoardFrame, "TOPLEFT", 8, -coordY)
-        groupHeader:SetWidth(frameWidth - 16)
-        groupHeader._ezLabelBase = (collapsed and ">  " or "v  ") .. titleText .. "  |  " .. countNum
-        groupHeader._ezLabelWidth = frameWidth - 50  -- keep clear of the drag grip
-        groupHeader._ezLabelSuffix = nil
-        groupHeader.label:SetText(groupHeader._ezLabelBase)
-        ns.UIKit:FitFontString(groupHeader.label, groupHeader._ezLabelWidth, 1)
-        groupHeader.bg:SetAlpha((locked and not hoverUI) and 0 or 1)
-        groupHeader.accent:SetAlpha((locked and not hoverUI) and 0 or 1)
-        if groupHeader.grip then groupHeader.grip:SetShown(not locked) end
-        groupHeader:Show()
-        coordY = coordY + 25
-    end
-
-    TacticalUnitBoard.prepareSectionOrder()
-    for _, secKey in ipairs(sectionOrder) do
-        if secKey == "buff" then
-            if containsBuffSection then
-                local buffCollapsed = collapsedGroups.buff and true or false
-                configureHeaderBar(unitBoardFrame.buffHeader, buffCollapsed, self:L("GROUP_BUFF"), numUnits)
-                self:RefreshBuffHeaderReagent()
-                layoutUnitCellArray(unitBoardFrame.buffCells, not buffCollapsed)
-            else
-                unitBoardFrame.buffHeader:Hide()
-                layoutUnitCellArray(unitBoardFrame.buffCells, false)
-            end
-        elseif secKey == "cleanse" then
-            if containsCleanseSection then
-                local cleanseCollapsed = collapsedGroups.cleanse and true or false
-                configureHeaderBar(unitBoardFrame.cleanseHeader, cleanseCollapsed, self:L("GROUP_CLEANSE"), numUnits)
-                layoutUnitCellArray(unitBoardFrame.cleanseCells, not cleanseCollapsed)
-            else
-                unitBoardFrame.cleanseHeader:Hide()
-                layoutUnitCellArray(unitBoardFrame.cleanseCells, false)
-            end
-        end
-    end
-
-    local left, top, bottom = unitBoardFrame:GetLeft(), unitBoardFrame:GetTop(), unitBoardFrame:GetBottom()
-    if not draggingTitle and left and top and bottom then
-        unitBoardFrame:ClearAllPoints()
-        if EzWoW_SpellControlDB.growUp then
-            unitBoardFrame:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", left, bottom)
-            EzWoW_SpellControlDB.boardPoint = { "BOTTOMLEFT", "BOTTOMLEFT", math.floor(left + 0.5), math.floor(bottom + 0.5) }
-        else
-            unitBoardFrame:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
-            EzWoW_SpellControlDB.boardPoint = { "TOPLEFT", "BOTTOMLEFT", math.floor(left + 0.5), math.floor(top + 0.5) }
-        end
-    end
-
-    unitBoardFrame:SetSize(frameWidth, math.max(48, coordY + 6, EzWoW_SpellControlDB.manualHeight or 0))
-
-    if unitBoardFrame.lockBtn and unitBoardFrame.lockBtn.icon then
-        unitBoardFrame.lockBtn.icon:SetTexture(MEDIA_PATH .. (EzWoW_SpellControlDB.lockBoard and "lock" or "unlock") .. ".tga")
-    end
-
-    self:ShowHoverUI(hoverUI)
-    local shouldShow = EzWoW_SpellControlDB.showBoard and numUnits > 0
-    unitBoardFrame:SetShown(shouldShow and true or false)
-end
-
-function TacticalUnitBoard.assignSlotEmptyState(cell)
-    if not cell then return end
-    cell._isEmptySlot = true
-    cell:SetAlpha(1.0)
-    cell.border:Hide()
-    cell.innerBg:Hide()
-    cell.icon:Hide()
-    cell.classBar:Hide()
-    if cell.shadeHost then cell.shadeHost:SetAlpha(0) end
-    if cell.activeEdgeHost then cell.activeEdgeHost:SetAlpha(0) end
-    if cell.inRangeBadgeHost then cell.inRangeBadgeHost:SetAlpha(0) end
-    if cell.oorBadgeHost then cell.oorBadgeHost:SetAlpha(0) end
-    if cell.glow then cell.glow:SetAlpha(0) end
-    if cell.pushed then cell.pushed:SetAlpha(0) end
-    TacticalUnitBoard.assignCellActiveEdges(cell, false)
-    cell.nameText:SetText("")
-    cell.nameText._lastFitText = ""
-    cell.badgeText:SetText("")
-    cell.badgeText._lastFitText = ""
-end
-
-function TacticalUnitBoard.restoreSlotVisibleState(cell)
-    if not cell then return end
-    cell._isEmptySlot = false
-    cell:SetAlpha(1.0)
-    cell.border:Show()
-    cell.border:SetVertexColor(0.17, 0.22, 0.26, 0.90)
-    cell.innerBg:Show()
-    cell.icon:Show()
-    cell.classBar:Show()
-    if cell.shadeHost then cell.shadeHost:SetAlpha(0) end
-    if cell.activeEdgeHost then cell.activeEdgeHost:SetAlpha(1) end
-    if cell.inRangeBadgeHost then cell.inRangeBadgeHost:SetAlpha(1) end
-    if cell.oorBadgeHost then cell.oorBadgeHost:SetAlpha(0) end
-    if cell.glow then cell.glow:SetAlpha(1) end
-    if cell.pushed then cell.pushed:SetAlpha(1) end
-end
-
-function TacticalUnitBoard.commitSlotRangeVisual(host, inRangeRaw, inRangeSecret, showActiveEdgeWhenInRange, size, oorText)
-    if not inRangeSecret and inRangeRaw == nil then
-        inRangeRaw = true
-    end
-    if host.oorBadgeText and oorText then
-        TacticalUnitBoard.fitFontStringToWidth(host.oorBadgeText, oorText, size - 4, 9, 7)
-        host.oorBadgeText:SetTextColor(unpack(STYLE.warn))
-    end
-    TacticalUnitBoard.commitFrameBoolAlpha(host, inRangeRaw, 1.0, 0.42)
-    TacticalUnitBoard.commitFrameBoolAlpha(host.shadeHost, inRangeRaw, 0.0, 1.0)
-    TacticalUnitBoard.commitFrameBoolAlpha(host.inRangeBadgeHost, inRangeRaw, 1.0, 0.0)
-    TacticalUnitBoard.commitFrameBoolAlpha(host.oorBadgeHost, inRangeRaw, 0.0, 1.0)
-    if showActiveEdgeWhenInRange then
-        TacticalUnitBoard.commitFrameBoolAlpha(host.activeEdgeHost, inRangeRaw, 1.0, 0.0)
-    elseif host.activeEdgeHost then
-        host.activeEdgeHost:SetAlpha(0.0)
-    end
-    if not inRangeSecret and host.icon then
-        host.icon:SetDesaturated(not inRangeRaw)
-    elseif host.icon then
-        host.icon:SetDesaturated(false)
     end
 end
 
 -----------------------------------------------------------------------------
--- Cooldown swipe on the cells
+-- Drawing a cell
 -----------------------------------------------------------------------------
--- spell whose cooldown a cell shows: the one its left click casts; nil = nothing to show
+function TacticalUnitBoard.UnitChanged(cell)
+    if ns.Engine and ns.Engine.ForgetCells then ns.Engine.ForgetCells() end
+    local unit = ns.Cells.Unit(cell)
+    if unit then
+        local state = ns.Planner.State(unit)
+        ns.Auras.ReadUnit(unit, state)
+        if cell.ezTarget then state.eligible = ns.Auras.TargetEligible() end
+    end
+    if cell.auraContainer then containerUnit(cell, cell.auraContainer, unit) end
+    for _, ac in pairs(cell.overlays or {}) do
+        if ac then containerUnit(cell, ac, unit) end
+    end
+    Kit.Defer(cell, function() TacticalUnitBoard.RefreshCell(cell) end)
+end
+
+-- the buff the cell is "about": what the left click casts now
+local function aboutChoice(cell)
+    return ns.Cells.LeftChoice(cell)
+end
+
+function TacticalUnitBoard.RefreshCell(cell)
+    if not (cell and cell.face) then return end
+    local unit = ns.Cells.Unit(cell)
+    local state = unit and ns.Planner.states[unit]
+    local size = cellSize(cell)
+    cell.unit = unit
+    cell.nameText:SetShown(size > ns.SMALL_CELL_SIZE)
+    local overlays = cell.overlays or {}
+    local function overlaysOff()
+        for _, ac in pairs(overlays) do if ac then ac:SetAlpha(0) end end
+    end
+    local exists = state and state.exists
+    if cell.ezTarget and exists and not state.eligible then exists = false end
+    if not unit or not exists then
+        if cell.auraContainer then cell.auraContainer:SetAlpha(0) end
+        overlaysOff()
+        emptyLook(cell)
+        TacticalUnitBoard.RefreshCooldown(cell)
+        return
+    end
+    local c = classColor(state.classFile)
+    cell._ezShortName, cell._ezClassColor = nameFor(cell, state), c
+    syncAuraTexts(cell)
+    local b = cell.bound or {}
+
+    if cell.ezRole == "CLEANSE" then
+        local d = b.dispel1 or b.dispel2
+        local raw, secret = ns.Auras.Range(d and d.id, unit)
+        if not state.connected or state.dead then
+            if cell.auraContainer then cell.auraContainer:SetAlpha(0) end
+            idleLook(cell, state, size, state.dead and "BADGE_DEAD" or "BADGE_OFFLINE")
+            TacticalUnitBoard.RefreshCooldown(cell)
+            return
+        end
+        -- the game's display is always on; our own picture adds what can be
+        -- read out of combat (the Abolish state)
+        local ac = cell.auraContainer
+        if ac then
+            -- (a display still on the cell's last unit stays hidden until combat ends)
+            if ac._ezUnit == unit then TacticalUnitBoard.boolAlpha(ac, raw, secret, 1.0, 0.42) else ac:SetAlpha(0) end
+        end
+        idleLook(cell, state, size)
+        TacticalUnitBoard.boolAlpha(cell.face, raw, secret, 1.0, 0.42)
+        -- (a debuff is drawn by the game's display: the cooldown of the cure shows over it)
+        if state.topDebuff or ns.Auras.Restricted() then cell._isEmptySlot = false end
+        if state.abolishing and not state.topDebuff then
+            -- an Abolish spell is already curing it: our "Active" picture instead of the game's
+            if ac then ac:SetAlpha(0) end
+            shownLook(cell)
+            cell.classBar:SetColorTexture(c.r, c.g, c.b, 1)
+            fitText(cell.nameText, cell._ezShortName, size - 4, 10, 7)
+            cell.nameText:SetTextColor(unpack(STYLE.textMain))
+            local dt = ns.DEBUFF_TYPES[state.abolishing.dispelType] or { r = 0.3, g = 0.8, b = 0.5 }
+            if state.abolishing.icon then pcall(cell.icon.SetTexture, cell.icon, state.abolishing.icon) end
+            cell.innerBg:SetColorTexture(dt.r * 0.15, dt.g * 0.15, dt.b * 0.15, 0.72)
+            fitText(cell.badgeText, ns:L("BADGE_ABOLISHING"), size - 4, 9, 7)
+            cell.badgeText:SetTextColor(ACCENT_R, ACCENT_G, ACCENT_B)
+            rangeLook(cell, raw, secret, false, size)
+        end
+        TacticalUnitBoard.RefreshCooldown(cell)
+        return
+    end
+
+    -- buff cell
+    shownLook(cell)
+    cell.classBar:SetColorTexture(c.r, c.g, c.b, 1)
+    fitText(cell.nameText, cell._ezShortName, size - 4, 10, 7)
+    local about = aboutChoice(cell)
+    local aboutDef = about and about.def
+    local present = aboutDef and state.present[aboutDef.key]
+    if present == true and aboutDef and state.expiring[aboutDef.key] then present = false end
+    local unknown = aboutDef ~= nil and present == nil
+    -- the game's "present" picture only where we can't read the buff
+    for key, ac in pairs(overlays) do
+        if ac then
+            local on = unknown and aboutDef.key == key and state.connected and not state.dead and ac._ezUnit == unit
+            ac:SetAlpha(on and 1 or 0)
+        end
+    end
+    if not state.connected or state.dead then
+        cell.icon:SetTexture(DEFAULT_SLOT_ICON)
+        cell.icon:SetDesaturated(true)
+        cell.innerBg:SetColorTexture(state.dead and 0.18 or 0.05, 0.05, state.dead and 0.05 or 0.08, 0.80)
+        cell.shadeHost:SetAlpha(1)
+        TacticalUnitBoard.assignCellActiveEdges(cell, false)
+        local col = state.dead and STYLE.warn or STYLE.textMuted
+        cell.nameText:SetTextColor(unpack(col))
+        fitText(cell.badgeText, ns:L(state.dead and "BADGE_DEAD" or "BADGE_OFFLINE"), size - 4, 9, 7)
+        cell.badgeText:SetTextColor(unpack(col))
+        TacticalUnitBoard.RefreshCooldown(cell)
+        return
+    end
+    cell.nameText:SetTextColor(unpack(STYLE.textMain))
+    local raw, secret = ns.Auras.Range(about and about.rank and about.rank.id, unit)
+    -- what is missing: the left click's buff first, then the right click's
+    local missing, onRight
+    if about and (present == false or unknown) then
+        missing = about
+    else
+        local right = ns.Cells.RightChoice(cell)
+        local rp = right and right.def and state.present[right.def.key]
+        if rp == true and state.expiring[right.def.key] then rp = false end
+        if right and rp == false and ns.Setting("trackSecondBuff") ~= false and not right.def.isOptionalBuff then
+            missing, onRight = right, true
+        end
+    end
+    if missing then
+        cell.icon:SetTexture((missing.def and missing.def.icon) or DEFAULT_SLOT_ICON)
+        cell.innerBg:SetColorTexture(0.18, 0.14, 0.04, 0.58)
+        TacticalUnitBoard.assignCellActiveEdges(cell, true, STYLE.gold[1], STYLE.gold[2], STYLE.gold[3])
+        fitText(cell.badgeText, ns:L(onRight and "BADGE_TARGET_BUFF_R" or "BADGE_TARGET_BUFF_L"), size - 4, 9, 7)
+        if missing.isDownranked then
+            cell.badgeText:SetTextColor(ACCENT_R, ACCENT_G, ACCENT_B)
+        else
+            cell.badgeText:SetTextColor(unpack(STYLE.gold))
+        end
+        rangeLook(cell, raw, secret, true, size)
+    else
+        local icon = (about and about.def and about.def.icon)
+        if not icon then
+            local learned = ns.Book.LearnedBuffs()
+            icon = (learned[1] and learned[1].icon) or (ns.Book.model.primary and ns.Book.model.primary.icon) or DEFAULT_SLOT_ICON
+        end
+        cell.icon:SetTexture(icon)
+        cell.innerBg:SetColorTexture(0.06, 0.09, 0.12, 0.78)
+        TacticalUnitBoard.assignCellActiveEdges(cell, false)
+        fitText(cell.badgeText, ns:L("BADGE_BUFF_OK"), size - 4, 9, 7)
+        cell.badgeText:SetTextColor(ACCENT_R, ACCENT_G, ACCENT_B)
+        rangeLook(cell, raw, secret, false, size)
+    end
+    TacticalUnitBoard.RefreshCooldown(cell)
+end
+
+-- range only (the slow tick and range events)
+function TacticalUnitBoard.RefreshRange(cell)
+    if not (cell and cell.face) or cell._isEmptySlot then return end
+    local unit = ns.Cells.Unit(cell)
+    if not unit then return end
+    local size = cellSize(cell)
+    local b = cell.bound or {}
+    if cell.ezRole == "CLEANSE" then
+        local d = b.dispel1 or b.dispel2
+        local raw, secret = ns.Auras.Range(d and d.id, unit)
+        local ac = cell.auraContainer
+        if ac and ac._ezUnit == unit then TacticalUnitBoard.boolAlpha(ac, raw, secret, 1.0, 0.42) end
+        return
+    end
+    local about = aboutChoice(cell)
+    local raw, secret = ns.Auras.Range(about and about.rank and about.rank.id, unit)
+    rangeLook(cell, raw, secret, cell.activeEdges and cell.activeEdges[1]:IsShown(), size)
+end
+
+-----------------------------------------------------------------------------
+-- Cooldown of the left click's spell
+-----------------------------------------------------------------------------
+-- spell whose cooldown a cell shows; nil = nothing to show
 function TacticalUnitBoard.cellCooldownSpellID(cell)
     if not cell or cell._isEmptySlot or not cell:IsShown() then return nil end
-    local role = cell.sectionRole or "BUFF"
-    if role == "CLEANSE" then
-        return ns.primaryDispelSpell and ns.primaryDispelSpell.id
+    local b = cell.bound
+    if cell.ezRole == "CLEANSE" then
+        local d = b and b.dispel1
+        return d and d.id or nil
     end
-    local choice = ns.GetCellLeftClickChoice and ns:GetCellLeftClickChoice(cell)
-    if not choice then
-        local state = cell.unit and ns.unitStates[cell.unit]
-        choice = state and state.slot1Choice
-    end
-    local rankObj = choice and choice.rankObj
-    if rankObj and rankObj.id then return rankObj.id end
-    local def1 = ns.GetSelectedBuffSlot1Def and ns:GetSelectedBuffSlot1Def()
-    return def1 and def1.highestSingle and def1.highestSingle.id
+    local choice = ns.Cells.LeftChoice(cell)
+    local rank = choice and choice.rank
+    if rank and rank.id then return rank.id end
+    local def = ns.Planner.SlotDef(1)
+    return def and def.highestSingle and def.highestSingle.id or nil
 end
 
--- In combat the game gives cooldowns as secret values that addon code can't read or
--- compare: they are drawn by the game's DurationObject (or handed to SetCooldown unread),
--- and only drawn again when the game says a cooldown changed (changed = true) or the
--- cell's spell changed. Out of combat a cooldown is drawn again when its times change.
+-- In combat cooldowns are secret: drawn by the game's DurationObject (or
+-- handed to SetCooldown unread), only when the game says a cooldown changed
+-- (changed = true) or the cell's spell changed. Out of combat a cooldown is
+-- drawn again when its times change.
 function TacticalUnitBoard.refreshCellCooldown(cell, changed)
     local cd = cell and cell.cooldown
     if not cd then return end
@@ -1683,21 +884,17 @@ function TacticalUnitBoard.refreshCellCooldown(cell, changed)
     end
     local start, duration, modRate
     local ok, info = pcall(C_Spell.GetSpellCooldown, spellID)
-    if ok and type(info) == "table" then
+    if ok and type(info) == "table" and not Kit.IsSecret(info) then
         start, duration, modRate = info.startTime, info.duration, info.modRate
     end
-    if issecretvalue(start) or issecretvalue(duration) or issecretvalue(modRate) then
+    if Kit.IsSecret(start) or Kit.IsSecret(duration) or Kit.IsSecret(modRate) then
         if changed or not cell._ezCdSecret then
             local drawn = false
             if type(C_Spell.GetSpellCooldownDuration) == "function" and type(cd.SetCooldownFromDurationObject) == "function" then
-                local okD, durationObject = pcall(C_Spell.GetSpellCooldownDuration, spellID)
-                if okD and durationObject and pcall(cd.SetCooldownFromDurationObject, cd, durationObject) then
-                    drawn = true
-                end
+                local okD, obj = pcall(C_Spell.GetSpellCooldownDuration, spellID)
+                if okD and obj and pcall(cd.SetCooldownFromDurationObject, cd, obj) then drawn = true end
             end
-            if not drawn and cd.SetCooldown then
-                pcall(cd.SetCooldown, cd, start, duration)
-            end
+            if not drawn and cd.SetCooldown then pcall(cd.SetCooldown, cd, start, duration) end
             cell._ezCdSecret = true
             cell._ezCdStart, cell._ezCdDur = nil, nil
         end
@@ -1706,7 +903,7 @@ function TacticalUnitBoard.refreshCellCooldown(cell, changed)
     end
     cell._ezCdSecret = nil
     start, duration = tonumber(start) or 0, tonumber(duration) or 0
-    if start > 0 and duration > 0 and (start + duration) > GetTime() then
+    if start > 0 and duration > 0 and (start + duration) > ns.Now() then
         if changed or cell._ezCdStart ~= start or cell._ezCdDur ~= duration then
             cd:SetCooldown(start, duration, tonumber(modRate) or 1)
             cell._ezCdStart, cell._ezCdDur = start, duration
@@ -1717,318 +914,868 @@ function TacticalUnitBoard.refreshCellCooldown(cell, changed)
         cell._ezCdStart, cell._ezCdDur = nil, nil
     end
 end
+TacticalUnitBoard.RefreshCooldown = TacticalUnitBoard.refreshCellCooldown
 
 function TacticalUnitBoard.refreshAllCellCooldowns(changed)
-    local board = ns.boardFrame
+    local board = TacticalUnitBoard.frame
     if not board or not board:IsShown() then return end
-    for _, list in ipairs({ board.buffCells or {}, board.cleanseCells or {} }) do
-        for _, cell in ipairs(list) do
-            if cell:IsShown() then
-                TacticalUnitBoard.refreshCellCooldown(cell, changed)
-            end
-        end
+    for _, cell in ipairs(ns.Cells.list) do
+        if cell:IsShown() then TacticalUnitBoard.refreshCellCooldown(cell, changed) end
     end
 end
 
--- a cast starts the global cooldown on every cell; several events in one frame are drawn once
-local cooldownEvents = CreateFrame("Frame")
-pcall(cooldownEvents.RegisterEvent, cooldownEvents, "SPELL_UPDATE_COOLDOWN")
-local cooldownRedrawQueued = false
-local function redrawCellCooldowns()
-    cooldownRedrawQueued = false
-    TacticalUnitBoard.refreshAllCellCooldowns(true)
+-----------------------------------------------------------------------------
+-- Tooltips
+-----------------------------------------------------------------------------
+local function tooltipSig(cell, unit, state)
+    local b = cell.bound or {}
+    local about = aboutChoice(cell)
+    local parts = {
+        cell.ezRole, tostring(unit), tostring(state.name), tostring(state.level), tostring(state.classFile),
+        tostring(state.connected), tostring(state.dead), tostring(about and about.castText),
+        tostring(b.right and b.right.castText), tostring(b.gen), tostring(cell.wheelPick),
+        tostring(Kit.InCombat()), tostring(ns.Sequence.NextText(cell)),
+    }
+    for _, d in ipairs(state.debuffs or {}) do parts[#parts + 1] = tostring(d.name) .. tostring(d.count) end
+    for k, v in pairs(state.present or {}) do parts[#parts + 1] = k .. tostring(v) end
+    return table.concat(parts, "|")
 end
-cooldownEvents:SetScript("OnEvent", function()
-    if cooldownRedrawQueued then return end
-    if C_Timer and C_Timer.After then
-        cooldownRedrawQueued = true
-        C_Timer.After(0, redrawCellCooldowns)
-    else
-        redrawCellCooldowns()
-    end
-end)
 
-function ns:UpdateSingleUnitCellVisualOnly(cell)
-    if not cell then return end
-    if not cell.unit then return end
-
-    local state = self.unitStates[cell.unit]
-    local size = ns:GetCellSize()
-
-    if not state or not state.exists then
-        if cell.auraContainer then cell.auraContainer:SetAlpha(0) end
-        TacticalUnitBoard.setBuffOverlayAlpha(cell, 0)
-        TacticalUnitBoard.assignSlotEmptyState(cell)
+function TacticalUnitBoard.presentCellTooltip(cell, force)
+    if not (cell and GameTooltip) then return end
+    local unit = ns.Cells.Unit(cell)
+    local state = unit and ns.Planner.states[unit]
+    if not (state and state.exists) then
+        if GameTooltip:IsOwned(cell) then GameTooltip:Hide() end
         return
     end
+    local role = cell.ezRole
+    local restricted = ns.Auras.Restricted()
+    if role == "CLEANSE" and (not state.connected or state.dead or (not restricted and not state.topDebuff and not state.abolishing)) then
+        if GameTooltip:IsOwned(cell) then GameTooltip:Hide() end
+        return
+    end
+    local sig = tooltipSig(cell, unit, state)
+    if not force and cell._lastTipSig == sig and GameTooltip:IsOwned(cell) and GameTooltip:IsShown() then return end
+    cell._lastTipSig = sig
+    local b = cell.bound or {}
 
-    local role = cell.sectionRole or "BUFF"
-    local oorText = self:L("BADGE_OUT_OF_RANGE")
-
-    if role == "CLEANSE" then
-        if not (InCombatLockdown and InCombatLockdown()) then
-            self:ConfigureCleanseCellAuraContainer(cell, cell.unit)
+    GameTooltip:SetOwner(cell, "ANCHOR_RIGHT")
+    GameTooltip:ClearLines()
+    local c = classColor(state.classFile)
+    local suffix = cell.ezTarget and (" |cff5CE0B8" .. ns:L("TIP_TARGET_TAG") .. "|r") or ""
+    GameTooltip:AddLine(string.format("%s (%s)%s", state.name or unit,
+        string.format(ns:L("TIP_UNIT_LEVEL"), tonumber(state.level) or 0, state.classLocale or ""), suffix), c.r, c.g, c.b)
+    if not state.connected then
+        GameTooltip:AddLine(ns:L("STATUS_OFFLINE"), unpack(STYLE.textMuted))
+    elseif state.dead then
+        GameTooltip:AddLine(ns:L("STATUS_DEAD"), unpack(STYLE.warn))
+    elseif role == "CLEANSE" then
+        if #(state.debuffs or {}) > 0 then
+            GameTooltip:AddLine(" ")
+            GameTooltip:AddLine(ns:L("TIP_DEBUFF_HEADER"), unpack(STYLE.warn))
+            for _, d in ipairs(state.debuffs) do
+                local dt = ns.DEBUFF_TYPES[d.dispelType]
+                local stack = (d.count and d.count > 1) and (" x" .. d.count) or ""
+                local slot = (d.cure and d.cure.buttonSlot == 2) and "BADGE_DISPEL_R" or "BADGE_DISPEL_L"
+                local badge = string.format(ns:L(slot), ns:L("SHORT_" .. d.dispelType))
+                GameTooltip:AddLine(string.format(" • [%s] %s%s (%s)", badge, d.name, stack, ns:L("DEBUFF_" .. d.dispelType)),
+                    dt and dt.r or 1, dt and dt.g or 0.4, dt and dt.b or 0.4)
+            end
+            if state.topDebuff and state.cureSpell then
+                GameTooltip:AddLine(string.format(ns:L("TIP_CAST_DISPEL"), state.cureSpell.name or "?"), ACCENT_R, ACCENT_G, ACCENT_B)
+            elseif state.abolishing then
+                GameTooltip:AddLine(ns:L("TIP_ABOLISH_ACTIVE"), ACCENT_R, ACCENT_G, ACCENT_B)
+            end
         end
-
-        if not state.isConnected or state.isDead then
-            if cell.auraContainer then cell.auraContainer:SetAlpha(0) end
-            TacticalUnitBoard.assignSlotEmptyState(cell)
-            return
-        end
-
-        local inRangeRaw, inRangeSecret = TacticalUnitBoard.determineSlotRange(
-            state.dispelInRangeRaw, state.dispelInRangeSecret,
-            state.inRangeRaw, state.inRangeSecret
-        )
-
-        if state.topDebuff or state.abolishingDebuff then
-            if cell.auraContainer then cell.auraContainer:SetAlpha(0) end
-        else
-            TacticalUnitBoard.assignSlotEmptyState(cell)
-            if cell.auraContainer then
-                if not inRangeSecret and inRangeRaw == nil then
-                    inRangeRaw = true
+    else
+        local plan = state.plan or {}
+        local about = aboutChoice(cell)
+        local right = b.right
+        local choices = plan.choices or {}
+        if #choices > 0 then
+            GameTooltip:AddLine(" ")
+            GameTooltip:AddLine(ns:L("TIP_BUFF_LIST_HEADER"), unpack(STYLE.gold))
+            for _, ch in ipairs(choices) do
+                local tag = " • "
+                if about and ch.def == about.def then
+                    tag = "|cffF1BD57[" .. ns:L("BADGE_TARGET_BUFF_L") .. "]|r"
+                elseif right and ch.def == right.def then
+                    tag = "|cffA7B9C5[" .. ns:L("BADGE_TARGET_BUFF_R") .. "]|r"
                 end
-                TacticalUnitBoard.commitFrameBoolAlpha(cell.auraContainer, inRangeRaw, 1.0, 0.42)
+                local p = state.present[ch.def.key]
+                if p == true and state.expiring[ch.def.key] then p = false end
+                local stateText = ""
+                if p == false then
+                    stateText = "|cffF1BD57(" .. ns:L("TIP_BUFF_STATE_MISSING") .. ")|r"
+                elseif p == true then
+                    stateText = "|cff5CE0B8(" .. ns:L("TIP_BUFF_STATE_ACTIVE") .. ")|r"
+                end
+                GameTooltip:AddLine(string.format(" %s %s %s", tag, ch.display or ch.castText or "?", stateText), unpack(STYLE.textMain))
+                if ch.isDownranked and ch.rank then
+                    GameTooltip:AddLine(string.format("   " .. ns:L("TIP_DOWNRANK_NOTE"), ch.targetLevel or state.level or 1,
+                        ch.rank.minTargetLvl or 1), ACCENT_R, ACCENT_G, ACCENT_B)
+                end
+                local reagent = ch.isGroup and ch.rank and ns.Book.GroupReagent(ch.rank.id)
+                if reagent then
+                    if ns.Book.ReagentWaived(reagent) then
+                        GameTooltip:AddLine("   " .. ns:L("TIP_REAGENT_WAIVED"), unpack(STYLE.textSub))
+                    else
+                        local name, count = ns.Book.ReagentInfo(reagent)
+                        GameTooltip:AddLine(string.format("   " .. ns:L("TIP_REAGENT_COUNT"), name, count),
+                            unpack(count < ns.REAGENT_LOW_STOCK and STYLE.warn or STYLE.textSub))
+                    end
+                end
             end
+        end
+        if #(plan.missing or {}) == 0 and not restricted then
+            GameTooltip:AddLine(" ")
+            GameTooltip:AddLine(ns:L("STATUS_CLEAN"), ACCENT_R, ACCENT_G, ACCENT_B)
+        end
+        for _, tl in ipairs(plan.tooLow or {}) do
+            GameTooltip:AddLine(string.format(ns:L("TIP_TOO_LOW_FOR_BUFF"), tonumber(tl.targetLevel) or 1,
+                tl.def.displayName or "?", tl.minRank.minTargetLvl or 1), unpack(STYLE.textMuted))
+        end
+    end
+
+    GameTooltip:AddLine(" ")
+    if role == "BUFF" then
+        local about = aboutChoice(cell)
+        if about then
+            GameTooltip:AddLine(string.format(ns:L("TIP_ACTION_LCLICK_BUFF"), about.display or about.castText), ACCENT_R, ACCENT_G, ACCENT_B)
+            local later = not cell.wheelPick and ns.Sequence.NextText(cell)
+            if later then GameTooltip:AddLine(string.format(ns:L("TIP_ACTION_LCLICK_NEXT"), later), unpack(STYLE.textSub)) end
+        end
+        if b.right then
+            GameTooltip:AddLine(string.format(ns:L("TIP_ACTION_RCLICK_BUFF"), b.right.display or b.right.castText), unpack(STYLE.textSub))
+        end
+        if b.wheel and #b.wheel > 1 then
+            GameTooltip:AddLine(ns:L("TIP_ACTION_CTRL_WHEEL_BUFF"), 0.95, 0.76, 0.33)
+        end
+    else
+        if b.dispel1 then
+            GameTooltip:AddLine(string.format(ns:L("TIP_ACTION_LCLICK_DISPEL"), b.dispel1.name), ACCENT_R, ACCENT_G, ACCENT_B)
+        end
+        if b.dispel2 then
+            GameTooltip:AddLine(string.format(ns:L("TIP_ACTION_RCLICK_DISPEL"), b.dispel2.name), unpack(STYLE.textSub))
+        end
+    end
+    GameTooltip:AddLine(ns:L("TIP_ACTION_ALT_LCLICK_TARGET"), unpack(STYLE.textMuted))
+    if Kit.InCombat() and ns.Cells.Stale(cell) then
+        GameTooltip:AddLine(ns:L("TIP_COMBAT_FIXED"), unpack(STYLE.textMuted))
+    end
+    GameTooltip:Show()
+end
+
+function TacticalUnitBoard.RefreshTooltip(cell)
+    if cell and cell._isHovered and GameTooltip and GameTooltip:IsOwned(cell) then
+        TacticalUnitBoard.presentCellTooltip(cell, false)
+    end
+end
+
+function TacticalUnitBoard.CellEnter(cell)
+    cell._isHovered = true
+    if cell.glow then cell.glow:Show() end
+    TacticalUnitBoard.Wake()
+    local unit = ns.Cells.Unit(cell)
+    if unit and ns.Engine and not Kit.InCombat() then ns.Engine.Rescan(unit, true) end
+    TacticalUnitBoard.presentCellTooltip(cell, true)
+end
+
+function TacticalUnitBoard.CellLeave(cell)
+    cell._isHovered = false
+    if cell.glow then cell.glow:Hide() end
+    cell._lastTipSig = nil
+    if GameTooltip and GameTooltip:IsOwned(cell) then GameTooltip:Hide() end
+end
+
+-- after a click: the cell again shortly (the cast lands a moment later)
+function TacticalUnitBoard.AfterClick(cell)
+    local function again()
+        local unit = ns.Cells.Unit(cell)
+        if unit and ns.Engine then ns.Engine.Rescan(unit, true) end
+        TacticalUnitBoard.RefreshCell(cell)
+        if cell._isHovered then TacticalUnitBoard.presentCellTooltip(cell, true) end
+    end
+    if C_Timer and C_Timer.After then
+        C_Timer.After(0.05, again)
+        C_Timer.After(0.25, again)
+    else
+        again()
+    end
+end
+
+-----------------------------------------------------------------------------
+-- The board frame
+-----------------------------------------------------------------------------
+function TacticalUnitBoard.persistBoardPosition(frame)
+    local db = ns.DB()
+    if not db or not frame then return end
+    local point, _, relPoint, x, y = frame:GetPoint(1)
+    db.boardPoint = { point or "TOPLEFT", relPoint or "BOTTOMLEFT", math.floor((x or 0) + 0.5), math.floor((y or 0) + 0.5) }
+end
+
+local dragBadge
+local function prepareDragBadge()
+    if dragBadge then return dragBadge end
+    dragBadge = CreateFrame("Frame", nil, UIParent, BACKDROP)
+    dragBadge:SetSize(140, 22)
+    dragBadge:SetFrameStrata("TOOLTIP")
+    dragBadge:Hide()
+    ns.UIKit:ApplyBackdrop(dragBadge)
+    dragBadge:SetBackdropColor(0.11, 0.20, 0.22, 0.96)
+    dragBadge:SetBackdropBorderColor(ACCENT_R, ACCENT_G, ACCENT_B, 1)
+    dragBadge.text = dragBadge:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    dragBadge.text:SetPoint("CENTER")
+    return dragBadge
+end
+
+local function buildSectionBar(board, key)
+    -- the headers hang from this empty frame, not from the bar: the bar is then
+    -- no secure frame's anchor and its mouse can be turned off in combat
+    local spacer = CreateFrame("Frame", nil, board)
+    spacer:EnableMouse(false)
+    spacer:SetHeight(20)
+    local bar = CreateFrame("Button", nil, board)
+    bar.spacer = spacer
+    bar:SetPoint("TOPLEFT", spacer, "TOPLEFT")
+    bar:SetPoint("BOTTOMRIGHT", spacer, "BOTTOMRIGHT")
+    bar:RegisterForClicks("AnyUp")
+    bar:RegisterForDrag("LeftButton")
+    bar.key = key
+    bar.bg = bar:CreateTexture(nil, "BACKGROUND")
+    bar.bg:SetAllPoints()
+    bar.bg:SetColorTexture(0.114, 0.157, 0.192, 0.92)
+    bar.label = bar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    bar.label:SetPoint("LEFT", 12, 0)
+    bar.label:SetJustifyH("LEFT")
+    bar.label:SetTextColor(0.929, 0.957, 0.969)
+    bar.grip = bar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    bar.grip:SetPoint("RIGHT", -8, 0)
+    bar.grip:SetText("↕")
+    bar.grip:SetTextColor(ACCENT_R, ACCENT_G, ACCENT_B, 0.85)
+    bar.accent = bar:CreateTexture(nil, "ARTWORK")
+    bar.accent:SetColorTexture(ACCENT_R, ACCENT_G, ACCENT_B, 0.95)
+    bar.accent:SetPoint("TOPLEFT")
+    bar.accent:SetPoint("BOTTOMLEFT")
+    bar.accent:SetWidth(2)
+    bar:SetScript("OnClick", function(self)
+        if self.justDragged then
+            self.justDragged = nil
             return
         end
+        local db = ns.DB()
+        if not db or Kit.InCombat() then return end
+        if not hoverUI and db.lockBoard then return end
+        db.collapsedGroups = type(db.collapsedGroups) == "table" and db.collapsedGroups or {}
+        db.collapsedGroups[key] = not db.collapsedGroups[key]
+        TacticalUnitBoard.Layout()
+        if ns.RefreshSettingsTexts then ns:RefreshSettingsTexts() end
+    end)
+    bar:SetScript("OnDragStart", function(self)
+        local db = ns.DB()
+        if not db or db.lockBoard or Kit.InCombat() then return end
+        self.justDragged = true
+        draggingSection = key
+        self.bg:SetColorTexture(0.16, 0.25, 0.28, 0.98)
+        local badge = prepareDragBadge()
+        badge.text:SetText("↕  " .. TacticalUnitBoard.resolveSectionGroupLabel(key))
+        badge:SetWidth(math.max(110, (badge.text:GetStringWidth() or 80) + 24))
+        badge:Show()
+        TacticalUnitBoard.Wake()
+    end)
+    bar:SetScript("OnDragStop", function(self)
+        if draggingSection ~= key then return end
+        draggingSection = nil
+        if dragBadge then dragBadge:Hide() end
+        self.bg:SetColorTexture(0.114, 0.157, 0.192, 0.92)
+        TacticalUnitBoard.Layout()
+        if ns.RefreshSettingsTexts then ns:RefreshSettingsTexts() end
+    end)
+    bar:SetScript("OnEnter", function(self)
+        self.bg:SetColorTexture(0.16, draggingSection == key and 0.25 or 0.22, draggingSection == key and 0.28 or 0.27, 0.98)
+        TacticalUnitBoard.Wake()
+    end)
+    bar:SetScript("OnLeave", function(self)
+        local dragging = draggingSection == key
+        self.bg:SetColorTexture(dragging and 0.16 or 0.114, dragging and 0.25 or 0.157, dragging and 0.28 or 0.192, dragging and 0.98 or 0.92)
+    end)
+    return bar
+end
 
-        TacticalUnitBoard.restoreSlotVisibleState(cell)
-        local classColor = (RAID_CLASS_COLORS and state.classFile and RAID_CLASS_COLORS[state.classFile])
-            or { r = ACCENT_R, g = ACCENT_G, b = ACCENT_B }
-        cell.classBar:SetColorTexture(classColor.r, classColor.g, classColor.b, 1)
+local function toolbarButton(parent, name, iconName, offset, tipKey, onClick)
+    local b = CreateFrame("Button", name, parent, BACKDROP)
+    b:SetSize(23, 23)
+    b:SetPoint("TOPRIGHT", parent, "TOPRIGHT", offset, -3)
+    ns.UIKit:ApplyBackdrop(b)
+    b:SetBackdropColor(0.114, 0.157, 0.192, 0.92)
+    b:SetBackdropBorderColor(0.204, 0.298, 0.357, 0.95)
+    b.icon = b:CreateTexture(nil, "ARTWORK")
+    b.icon:SetPoint("TOPLEFT", 3, -3)
+    b.icon:SetPoint("BOTTOMRIGHT", -3, 3)
+    b.icon:SetTexture(MEDIA_PATH .. iconName .. ".tga")
+    b:SetScript("OnEnter", function(self)
+        self:SetBackdropColor(0.16, 0.24, 0.26, 0.98)
+        self:SetBackdropBorderColor(ACCENT_R, ACCENT_G, ACCENT_B, 1)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(ns:L("ADDON_TITLE"), ACCENT_R, ACCENT_G, ACCENT_B)
+        GameTooltip:AddLine(ns:L(tipKey), 0.929, 0.957, 0.969, true)
+        GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function(self)
+        self:SetBackdropColor(0.114, 0.157, 0.192, 0.92)
+        self:SetBackdropBorderColor(0.204, 0.298, 0.357, 0.95)
+        GameTooltip:Hide()
+    end)
+    b:SetScript("OnClick", onClick)
+    b:Hide()
+    return b
+end
 
-        local shortName = (cell.unit == "target")
-            and ("▶" .. TacticalUnitBoard.shortenUnitName(state.name, 3))
-            or TacticalUnitBoard.shortenUnitName(state.name, 4)
-        TacticalUnitBoard.fitFontStringToWidth(cell.nameText, shortName, size - 4, 10, 7)
-        cell.nameText:SetTextColor(unpack(STYLE.textMain))
+function TacticalUnitBoard.Build()
+    if TacticalUnitBoard.frame then return TacticalUnitBoard.frame end
+    local board = CreateFrame("Frame", "EzWoWSpellControlBoard", UIParent)
+    board:SetSize(216, TITLE_H)
+    board:SetClampedToScreen(true)
+    board:SetMovable(true)
+    board:EnableMouse(false)
+    TacticalUnitBoard.frame = board
+    ns.boardFrame = board
+    TacticalUnitBoard.PlaceBoard()
 
-        if state.topDebuff then
-            local dtVal = ns.DEBUFF_TYPES[state.topDebuff.dispelType] or { r = 0.9, g = 0.3, b = 0.3 }
-            if state.topDebuff.rawIconSecret then
-                pcall(cell.icon.SetTexture, cell.icon, state.topDebuff.rawIcon)
-            else
-                cell.icon:SetTexture(state.topDebuff.icon or DEFAULT_SLOT_ICON)
-            end
-            cell.innerBg:SetColorTexture(dtVal.r * 0.28, dtVal.g * 0.28, dtVal.b * 0.28, 0.62)
-            TacticalUnitBoard.assignCellActiveEdges(cell, true, dtVal.r, dtVal.g, dtVal.b)
+    -- background and outline (follows the content, also when cells come in combat)
+    local bg = CreateFrame("Frame", nil, board, BACKDROP)
+    bg:EnableMouse(false)
+    bg:SetFrameLevel(math.max(0, board:GetFrameLevel()))
+    ns.UIKit:ApplyBackdrop(bg, 1, 1)
+    bg:SetBackdropBorderColor(0.204, 0.298, 0.357, 0.90)
+    bg:SetBackdropColor(0.071, 0.094, 0.122, 0.93)
+    board.bg = bg
 
-            local shortType = self:L("SHORT_" .. tostring(state.topDebuff.dispelType))
-            local btnOrder = TacticalUnitBoard.resolveBoundDispelButtonOrder(cell, state.topDebuff)
-            local badgeFmt = (btnOrder == 2) and self:L("BADGE_DISPEL_R") or self:L("BADGE_DISPEL_L")
-            TacticalUnitBoard.fitFontStringToWidth(cell.badgeText, string.format(badgeFmt, shortType), size - 4, 9, 7)
-            cell.badgeText:SetTextColor(1, 0.95, 0.85)
-            TacticalUnitBoard.commitSlotRangeVisual(cell, inRangeRaw, inRangeSecret, true, size, oorText)
-        elseif state.abolishingDebuff then
-            local dtVal = ns.DEBUFF_TYPES[state.abolishingDebuff.dispelType] or { r = 0.3, g = 0.8, b = 0.5 }
-            if state.abolishingDebuff.rawIconSecret then
-                pcall(cell.icon.SetTexture, cell.icon, state.abolishingDebuff.rawIcon)
-            else
-                cell.icon:SetTexture(state.abolishingDebuff.icon or DEFAULT_SLOT_ICON)
-            end
-            cell.innerBg:SetColorTexture(dtVal.r * 0.15, dtVal.g * 0.15, dtVal.b * 0.15, 0.72)
-            TacticalUnitBoard.assignCellActiveEdges(cell, false)
-            TacticalUnitBoard.fitFontStringToWidth(cell.badgeText, self:L("BADGE_ABOLISHING"), size - 4, 9, 7)
-            cell.badgeText:SetTextColor(ACCENT_R, ACCENT_G, ACCENT_B)
-            TacticalUnitBoard.commitSlotRangeVisual(cell, inRangeRaw, inRangeSecret, false, size, oorText)
-        end
-        return
+    local titleBar = CreateFrame("Frame", nil, board)
+    titleBar:SetHeight(TITLE_H)
+    titleBar:EnableMouse(false)
+    board.titleBar = titleBar
+    local title = titleBar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    title:SetPoint("TOPLEFT", 12, -8)
+    title:SetTextColor(ACCENT_R, ACCENT_G, ACCENT_B)
+    title:SetText(ns:L("BOARD_TITLE"))
+    board.title = title
+
+    local titleHover = CreateFrame("Frame", nil, titleBar, BACKDROP)
+    -- (only as wide as the title text: the empty strip next to it takes no mouse)
+    titleHover:SetPoint("TOPLEFT", titleBar, "TOPLEFT", 5, -3)
+    titleHover:SetSize(math.max(60, (Kit.Num(title:GetStringWidth()) or 120) + 14), 23)
+    if titleHover.SetBackdrop then
+        titleHover:SetBackdrop({ edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+        titleHover:SetBackdropBorderColor(ACCENT_R, ACCENT_G, ACCENT_B, 0)
     end
+    titleHover:EnableMouse(true)
+    titleHover:RegisterForDrag("LeftButton")
+    titleHover:SetScript("OnDragStart", function()
+        if Kit.InCombat() then return end
+        local db = ns.DB()
+        if not Kit.Bool(ns.Ask(IsControlKeyDown)) and db and db.lockBoard then return end
+        draggingTitle = true
+        board:StartMoving()
+        if not hoverUI then TacticalUnitBoard.ShowHoverUI(true) end
+    end)
+    titleHover:SetScript("OnDragStop", function()
+        if not draggingTitle then return end
+        draggingTitle = false
+        board:StopMovingOrSizing()
+        TacticalUnitBoard.persistBoardPosition(board)
+    end)
+    titleHover:SetScript("OnEnter", function(self)
+        titleHoverSince = ns.Now()
+        TacticalUnitBoard.Wake()
+        GameTooltip:SetOwner(self, "ANCHOR_TOPLEFT")
+        GameTooltip:SetText(ns:L("ADDON_TITLE"), ACCENT_R, ACCENT_G, ACCENT_B)
+        GameTooltip:AddLine(ns:L("TITLE_HELP_1"), 0.929, 0.957, 0.969, true)
+        GameTooltip:AddLine(ns:L("TITLE_HELP_2"), 0.655, 0.725, 0.773, true)
+        GameTooltip:AddLine(ns:L("TITLE_HELP_3"), 0.655, 0.725, 0.773, true)
+        GameTooltip:Show()
+    end)
+    titleHover:SetScript("OnLeave", function()
+        titleHoverSince = nil
+        GameTooltip:Hide()
+    end)
+    board.titleHover = titleHover
 
-    TacticalUnitBoard.restoreSlotVisibleState(cell)
-    local classColor = (RAID_CLASS_COLORS and state.classFile and RAID_CLASS_COLORS[state.classFile])
-        or { r = ACCENT_R, g = ACCENT_G, b = ACCENT_B }
-    cell.classBar:SetColorTexture(classColor.r, classColor.g, classColor.b, 1)
-    local shortName
-    if cell.unit == "target" then
-        shortName = "▶" .. TacticalUnitBoard.shortenUnitName(state.name, 3)
+    board.foldBtn = toolbarButton(titleBar, "EzBCFoldButton", "fold", -57, "FOLD_TIP", function()
+        local db = ns.DB()
+        if not db or Kit.InCombat() then return end
+        db.collapsedGroups = type(db.collapsedGroups) == "table" and db.collapsedGroups or {}
+        local all = db.collapsedGroups.buff and db.collapsedGroups.cleanse
+        db.collapsedGroups.buff, db.collapsedGroups.cleanse = not all, not all
+        TacticalUnitBoard.Layout()
+        if ns.RefreshSettingsTexts then ns:RefreshSettingsTexts() end
+    end)
+    board.lockBtn = toolbarButton(titleBar, "EzBCLockButton", "unlock", -32, "LOCK_TIP", function()
+        local db = ns.DB()
+        if not db then return end
+        db.lockBoard = not db.lockBoard
+        TacticalUnitBoard.ShowHoverUI(hoverUI)
+        TacticalUnitBoard.Layout()
+        if ns.RefreshSettingsTexts then ns:RefreshSettingsTexts() end
+    end)
+    board.gearBtn = toolbarButton(titleBar, "EzBCSettingsButton", "gear", -6, "GEAR_TIP", function()
+        if ns.ToggleSettingsWindow then ns:ToggleSettingsWindow() end
+    end)
+
+    local grip = CreateFrame("Button", "EzWoWSpellControlResizeHandle", board)
+    grip:SetSize(19, 19)
+    grip:SetPoint("BOTTOMRIGHT", bg, "BOTTOMRIGHT", -1, 1)
+    grip:SetFrameLevel(board:GetFrameLevel() + 30)
+    local gripIcon = grip:CreateTexture(nil, "ARTWORK")
+    gripIcon:SetAllPoints()
+    gripIcon:SetTexture(MEDIA_PATH .. "resize.tga")
+    grip:RegisterForDrag("LeftButton")
+    grip:SetScript("OnDragStart", function(self)
+        local db = ns.DB()
+        if not db or db.lockBoard or Kit.InCombat() then return end
+        self.startX = select(1, GetCursorPosition()) / (board:GetEffectiveScale() or 1)
+        self.startW = board:GetWidth()
+        self.sizing = true
+        TacticalUnitBoard.Wake()
+    end)
+    grip:SetScript("OnDragStop", function(self)
+        if not self.sizing then return end
+        self.sizing = false
+        local db = ns.DB()
+        if not db or Kit.InCombat() then return end
+        local x = select(1, GetCursorPosition()) / (board:GetEffectiveScale() or 1)
+        local width = math.max(165, math.min(900, math.floor((self.startW or 200) + x - (self.startX or x) + 0.5)))
+        local size = ns:GetCellSize()
+        db.manualWidth = width
+        db.manualHeight = nil
+        db.columns = math.max(1, math.min(10, math.floor((width - 16) / (size + 4))))
+        ns.Cells.ConfigureHeaders()
+        TacticalUnitBoard.Layout()
+        if ns.RefreshSettingsTexts then ns:RefreshSettingsTexts() end
+    end)
+    grip:Hide()
+    board.resizeGrip = grip
+
+    board.sectionBars = { buff = buildSectionBar(board, "buff"), cleanse = buildSectionBar(board, "cleanse") }
+    board.buffHeader, board.cleanseHeader = board.sectionBars.buff, board.sectionBars.cleanse
+    board.sectionHeaders = board.sectionBars
+
+    -- the secure part (headers, cells) at once: also after a /reload in combat
+    ns.Cells.Build(board)
+    TacticalUnitBoard.LayoutNow()
+    return board
+end
+
+function TacticalUnitBoard.PlaceBoard()
+    local board = TacticalUnitBoard.frame
+    local db = ns.DB()
+    if not board or not ns.Protectable() then return end
+    board:ClearAllPoints()
+    local p = db and db.boardPoint
+    if type(p) == "table" and p[1] then
+        board:SetPoint(p[1], UIParent, p[2] or p[1], tonumber(p[3]) or 0, tonumber(p[4]) or 0)
     else
-        shortName = TacticalUnitBoard.shortenUnitName(state.name, 4)
+        board:SetPoint("CENTER", UIParent, "CENTER", -260, 60)
     end
-    TacticalUnitBoard.fitFontStringToWidth(cell.nameText, shortName, size - 4, 10, 7)
+end
 
-    -- what the next left click casts when it is not the scan's own pick: the current
-    -- step of the cast sequence, or a buff picked with Ctrl + wheel in combat
-    local leftChoice = self:GetCellLeftClickChoice(cell)
-    if leftChoice then
-        cell.boundLClickBuff = leftChoice.castSpell
-        cell.boundCtrlLClickBuff = leftChoice.castSpell
+function TacticalUnitBoard.ResetPosition()
+    local db = ns.DB()
+    if db then
+        db.boardPoint, db.manualWidth, db.manualHeight = nil, nil, nil
+        db.sectionOrder = { "buff", "cleanse" }
     end
-
-    -- the buff this cell is about; out of combat the overlay is only kept in step
-    -- (hidden), in combat it shows the live "present" state over a "missing" base
-    local aboutChoice = leftChoice or state.primaryMissingBuff or state.slot1Choice
-    local aboutDef = aboutChoice and aboutChoice.buffDef
-    local inCombat = InCombatLockdown and InCombatLockdown()
-    cell._ezscBuffShortName, cell._ezscBuffClassColor = shortName, classColor
-    if not inCombat then
-        self:ConfigureBuffCellAuraContainer(cell, cell.unit, aboutDef)
+    if not Kit.InCombat() and TacticalUnitBoard.frame then
+        TacticalUnitBoard.frame:ClearAllPoints()
+        TacticalUnitBoard.frame:SetPoint("CENTER", UIParent, "CENTER", -260, 60)
     end
-    TacticalUnitBoard.syncBuffOverlayParts(cell)
-    local liveOverlay = inCombat and aboutDef and cell.buffAuraContainer
-        and cell._ezscBuffFilterKey == aboutDef.key and cell._ezscBuffUnit == cell.unit
-    TacticalUnitBoard.setBuffOverlayAlpha(cell, (liveOverlay and state.isConnected and not state.isDead) and 1 or 0)
+    ns.Cells.ConfigureHeaders()
+    TacticalUnitBoard.Layout()
+end
 
-    if not state.isConnected then
-        cell.icon:SetTexture(DEFAULT_SLOT_ICON)
-        cell.icon:SetDesaturated(true)
-        cell.innerBg:SetColorTexture(0.05, 0.06, 0.08, 0.78)
-        if cell.shadeHost then cell.shadeHost:SetAlpha(1) end
-        TacticalUnitBoard.assignCellActiveEdges(cell, false)
-        cell.nameText:SetTextColor(unpack(STYLE.textMuted))
-        TacticalUnitBoard.fitFontStringToWidth(cell.badgeText, self:L("BADGE_OFFLINE"), size - 4, 9, 7)
-        cell.badgeText:SetTextColor(unpack(STYLE.textMuted))
-        return
-    elseif state.isDead then
-        cell.icon:SetTexture(DEFAULT_SLOT_ICON)
-        cell.icon:SetDesaturated(true)
-        cell.innerBg:SetColorTexture(0.18, 0.05, 0.05, 0.82)
-        if cell.shadeHost then cell.shadeHost:SetAlpha(1) end
-        TacticalUnitBoard.assignCellActiveEdges(cell, false)
-        cell.nameText:SetTextColor(unpack(STYLE.warn))
-        TacticalUnitBoard.fitFontStringToWidth(cell.badgeText, self:L("BADGE_DEAD"), size - 4, 9, 7)
-        cell.badgeText:SetTextColor(unpack(STYLE.warn))
-        return
+-----------------------------------------------------------------------------
+-- Layout (out of combat): the board's parts hang from each other, so rows
+-- added by the headers in combat push everything below them down (or up
+-- with "grow upward") and the background follows.
+-----------------------------------------------------------------------------
+function TacticalUnitBoard.Layout()
+    return Kit.AfterCombat("EzWoW-SpellControl.layout", TacticalUnitBoard.LayoutNow)
+end
+
+local function boardWidth()
+    local db = ns.DB() or {}
+    local size = ns:GetCellSize()
+    local cols = math.max(1, tonumber(db.columns) or 5)
+    local w = tonumber(db.manualWidth) or (16 + cols * (size + 4))
+    return math.max(165, w)
+end
+
+local function setShown(f, shown)
+    if not f then return end
+    if shown then f:Show() else f:Hide() end
+end
+
+function TacticalUnitBoard.LayoutNow()
+    local board = TacticalUnitBoard.frame
+    local db = ns.DB()
+    if not board or not db or not ns.Protectable() then return end
+    local width = boardWidth()
+    local growUp = db.growUp and true or false
+    local collapsed = type(db.collapsedGroups) == "table" and db.collapsedGroups or {}
+    local elements = {}   -- { frame, gapAbove }
+    local loose = {}      -- target cells that hang under the board
+    local faded = board.ezFaded and true or false
+    TacticalUnitBoard.prepareSectionOrder()
+    for _, key in ipairs(sectionOrder) do
+        local section = ns.Cells.sections[key]
+        local bar = board.sectionBars[key]
+        local wanted = section and TacticalUnitBoard.SectionWanted(key)
+        local open = wanted and not collapsed[key]
+        setShown(bar, wanted)
+        setShown(bar.spacer, wanted)
+        if wanted then
+            bar.spacer:SetWidth(width - 16)
+            elements[#elements + 1] = { bar.spacer, #elements == 0 and 4 or 5 }
+        end
+        for _, h in ipairs(section and section.headers or {}) do
+            local inBoard = open
+            -- (a faded-out board keeps its shape: the headers stay in place, hidden)
+            setShown(h, inBoard and not faded)
+            if inBoard then elements[#elements + 1] = { h, (h.ezGroup == 1) and 5 or 0 } end
+        end
+        local t = section and section.target
+        if t then
+            local mode = ns.Cells.TargetMode()
+            ns.Cells.ConfigureTarget(section, not open or faded)
+            if open and mode == "keep" then
+                elements[#elements + 1] = { t, 0 }
+            elseif open and mode == "loose" then
+                loose[#loose + 1] = t
+            end
+        end
     end
-
-    cell.nameText:SetTextColor(unpack(STYLE.textMain))
-    local inRangeRaw, inRangeSecret = TacticalUnitBoard.determineSlotRange(
-        state.buffInRangeRaw, state.buffInRangeSecret,
-        state.inRangeRaw, state.inRangeSecret
-    )
-
-    -- with the live overlay the base always shows "missing"; the overlay covers it
-    -- while the buff is really there. The left click's next buff is shown the same way.
-    local mbVal = state.primaryMissingBuff
-    if liveOverlay or leftChoice then
-        mbVal = aboutChoice
+    local titleBar, bg = board.titleBar, board.bg
+    -- switching between growing up and down: the content stays where it is on
+    -- screen (the board's anchor becomes the foot, or the title)
+    if board.ezGrowUp ~= nil and board.ezGrowUp ~= growUp then
+        local left, top, bottom = bg:GetLeft(), bg:GetTop(), bg:GetBottom()
+        if left and top and bottom then
+            board:ClearAllPoints()
+            if growUp then
+                board:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", left, bottom)
+            else
+                board:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
+            end
+            TacticalUnitBoard.persistBoardPosition(board)
+        end
     end
-    if mbVal then
-        cell.icon:SetTexture((mbVal.buffDef and mbVal.buffDef.icon) or DEFAULT_SLOT_ICON)
-        cell.innerBg:SetColorTexture(0.18, 0.14, 0.04, 0.58)
-        TacticalUnitBoard.assignCellActiveEdges(cell, true, STYLE.gold[1], STYLE.gold[2], STYLE.gold[3])
-
-        local useRightClick = (cell.boundLClickBuff ~= mbVal.castSpell) and (cell.boundRClickBuff == mbVal.castSpell)
-        local badgeKey = useRightClick and "BADGE_TARGET_BUFF_R" or "BADGE_TARGET_BUFF_L"
-        TacticalUnitBoard.fitFontStringToWidth(cell.badgeText, self:L(badgeKey), size - 4, 9, 7)
-        if mbVal.isDownranked then
-            cell.badgeText:SetTextColor(ACCENT_R, ACCENT_G, ACCENT_B)
+    board.ezGrowUp = growUp
+    board:SetWidth(width)
+    board:SetHeight(growUp and FOOT_H or TITLE_H)
+    titleBar:ClearAllPoints()
+    bg:ClearAllPoints()
+    for _, e in ipairs(elements) do e[1]:ClearAllPoints() end
+    if growUp then
+        -- the board is the foot; the last part sits on it, the title on the first
+        local below = nil
+        for i = #elements, 1, -1 do
+            local f = elements[i][1]
+            if below then
+                f:SetPoint("BOTTOMLEFT", below, "TOPLEFT", 0, elements[i + 1][2])
+            else
+                f:SetPoint("BOTTOMLEFT", board, "TOPLEFT", 8, 2)
+            end
+            below = f
+        end
+        if below then
+            titleBar:SetPoint("BOTTOMLEFT", below, "TOPLEFT", -8, elements[1][2])
         else
-            cell.badgeText:SetTextColor(unpack(STYLE.gold))
+            titleBar:SetPoint("BOTTOMLEFT", board, "TOPLEFT", 0, 0)
         end
-        TacticalUnitBoard.commitSlotRangeVisual(cell, inRangeRaw, inRangeSecret, true, size, oorText)
+        titleBar:SetWidth(width)
+        bg:SetPoint("BOTTOMLEFT", board, "BOTTOMLEFT")
+        bg:SetPoint("RIGHT", board, "RIGHT")
+        bg:SetPoint("TOP", titleBar, "TOP")
+        for i, t in ipairs(loose) do
+            t:ClearAllPoints()
+            t:SetPoint("BOTTOMLEFT", titleBar, "TOPLEFT", 8 + (i - 1) * (ns:GetCellSize() + 4), 2)
+        end
     else
-        local okIcon = (state.slot1Choice and state.slot1Choice.buffDef and state.slot1Choice.buffDef.icon)
-            or (self.learnedBuffDefs[1] and self.learnedBuffDefs[1].icon)
-            or (self.primaryDispelSpell and self.primaryDispelSpell.icon)
-            or DEFAULT_SLOT_ICON
-        cell.icon:SetTexture(okIcon)
-        cell.innerBg:SetColorTexture(0.06, 0.09, 0.12, 0.78)
-        TacticalUnitBoard.assignCellActiveEdges(cell, false)
-        TacticalUnitBoard.fitFontStringToWidth(cell.badgeText, self:L("BADGE_BUFF_OK"), size - 4, 9, 7)
-        cell.badgeText:SetTextColor(ACCENT_R, ACCENT_G, ACCENT_B)
-        TacticalUnitBoard.commitSlotRangeVisual(cell, inRangeRaw, inRangeSecret, false, size, oorText)
-    end
-end
-
--- every redraw of a cell also brings its cooldown swipe up to date (the spell its left
--- click casts may have changed)
-local drawUnitCellVisual = ns.UpdateSingleUnitCellVisualOnly
-function ns:UpdateSingleUnitCellVisualOnly(cell)
-    drawUnitCellVisual(self, cell)
-    if cell then
-        TacticalUnitBoard.refreshCellCooldown(cell)
-    end
-end
-
-function ns:UpdateSingleUnitCell(unit)
-    if not self.boardFrame then return end
-    local state = self.unitStates[unit]
-
-    for index = 1, #self.activeUnits do
-        local bCell = self.boardFrame.buffCells and self.boardFrame.buffCells[index]
-        if bCell and bCell.unit == unit then
-            self:ApplyBuffCellSecureAttributes(bCell, unit, state)
-            self:UpdateSingleUnitCellVisualOnly(bCell)
-            if bCell._isHovered and bCell:IsMouseOver() then
-                TacticalUnitBoard.presentCellTooltip(bCell, true)
+        titleBar:SetPoint("TOPLEFT", board, "TOPLEFT")
+        titleBar:SetPoint("TOPRIGHT", board, "TOPRIGHT")
+        local above = nil
+        for _, e in ipairs(elements) do
+            if above then
+                e[1]:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, -e[2])
+            else
+                e[1]:SetPoint("TOPLEFT", board, "BOTTOMLEFT", 8, -e[2])
             end
+            above = e[1]
         end
-
-        local cCell = self.boardFrame.cleanseCells and self.boardFrame.cleanseCells[index]
-        if cCell and cCell.unit == unit then
-            self:ApplyCleanseCellSecureAttributes(cCell, unit, state)
-            self:UpdateSingleUnitCellVisualOnly(cCell)
-            if cCell._isHovered and cCell:IsMouseOver() then
-                TacticalUnitBoard.presentCellTooltip(cCell, true)
-            end
+        bg:SetPoint("TOPLEFT", board, "TOPLEFT")
+        bg:SetPoint("RIGHT", board, "RIGHT")
+        bg:SetPoint("BOTTOM", above or board, "BOTTOM", 0, -FOOT_H)
+        for i, t in ipairs(loose) do
+            t:ClearAllPoints()
+            t:SetPoint("TOPLEFT", bg, "BOTTOMLEFT", 8 + (i - 1) * (ns:GetCellSize() + 4), -2)
         end
     end
-end
-
--- low-stock warning for the group buff reagent on the buff header (text only, safe in combat)
-function ns:RefreshBuffHeaderReagent()
-    local header = self.boardFrame and self.boardFrame.buffHeader
-    if not header or not header._ezLabelBase or not header.label then return end
-    local suffix = ""
-    local itemID = self.GetSelectedGroupBuffReagent and self:GetSelectedGroupBuffReagent()
-    if itemID then
-        local itemName, count, itemIcon = self:GetReagentInfo(itemID)
-        if count < (ns.REAGENT_LOW_STOCK or 5) then
-            local itemTag = itemIcon and ("|T" .. tostring(itemIcon) .. ":0|t") or itemName
-            suffix = "  |cffE77C70" .. itemTag .. " " .. string.format(self:L("HDR_REAGENT_LOW"), count) .. "|r"
-        end
+    if board.lockBtn and board.lockBtn.icon then
+        board.lockBtn.icon:SetTexture(MEDIA_PATH .. (db.lockBoard and "lock" or "unlock") .. ".tga")
     end
-    if header._ezLabelSuffix == suffix then return end
-    header._ezLabelSuffix = suffix
-    header.label:SetText(header._ezLabelBase .. suffix)
-    ns.UIKit:FitFontString(header.label, header._ezLabelWidth, 1)
+    if board.titleHover and board.title then
+        board.titleHover:SetWidth(math.max(60, (Kit.Num(board.title:GetStringWidth()) or 120) + 14))
+    end
+    TacticalUnitBoard.UpdateLabels()
+    TacticalUnitBoard.ShowHoverUI(hoverUI)
+    setShown(board, db.showBoard ~= false)
+    TacticalUnitBoard.Wake()
 end
 
-function ns:UpdateBoardVisuals()
-    if not self.boardFrame then return end
-    local inCombat = InCombatLockdown and InCombatLockdown()
-    self:RefreshBuffHeaderReagent()
-
-    for index = 1, #self.activeUnits do
-        local bCell = self.boardFrame.buffCells and self.boardFrame.buffCells[index]
-        if bCell and bCell.unit then
-            local state = self.unitStates[bCell.unit]
-            if not inCombat then
-                self:ApplyBuffCellSecureAttributes(bCell, bCell.unit, state)
-            end
-            self:UpdateSingleUnitCellVisualOnly(bCell)
-            if bCell._isHovered and bCell:IsMouseOver() then
-                TacticalUnitBoard.presentCellTooltip(bCell, false)
+-- section bar texts: "v  Buffs  |  N" (+ reagent warning); safe in combat
+function TacticalUnitBoard.UpdateLabels()
+    local board = TacticalUnitBoard.frame
+    local db = ns.DB()
+    if not board or not db then return end
+    local collapsed = type(db.collapsedGroups) == "table" and db.collapsedGroups or {}
+    local width = board:GetWidth() or 200
+    for key, bar in pairs(board.sectionBars) do
+        local count = 0
+        for _, cell in ipairs(ns.Cells.list) do
+            if cell.ezSection == key and cell:IsShown() and ns.Cells.Unit(cell) and not (cell.ezTarget and cell._isEmptySlot) then
+                count = count + 1
             end
         end
-
-        local cCell = self.boardFrame.cleanseCells and self.boardFrame.cleanseCells[index]
-        if cCell and cCell.unit then
-            local state = self.unitStates[cCell.unit]
-            if not inCombat then
-                self:ApplyCleanseCellSecureAttributes(cCell, cCell.unit, state)
-            end
-            self:UpdateSingleUnitCellVisualOnly(cCell)
-            if cCell._isHovered and cCell:IsMouseOver() then
-                TacticalUnitBoard.presentCellTooltip(cCell, false)
+        local base = (collapsed[key] and ">  " or "v  ") .. TacticalUnitBoard.resolveSectionGroupLabel(key) .. "  |  " .. count
+        local suffix = ""
+        if key == "buff" then
+            local item = ns.Planner.SlotGroupReagent()
+            if item then
+                local name, have, icon = ns.Book.ReagentInfo(item)
+                if have < ns.REAGENT_LOW_STOCK then
+                    local tag = icon and ("|T" .. tostring(icon) .. ":0|t") or name
+                    suffix = "  |cffE77C70" .. tag .. " " .. string.format(ns:L("HDR_REAGENT_LOW"), have) .. "|r"
+                end
             end
         end
+        local text = base .. suffix
+        if bar._ezText ~= text then
+            bar._ezText = text
+            bar.label:SetText(text)
+            ns.UIKit:FitFontString(bar.label, width - 50, 1)
+        end
+        if bar.grip then bar.grip:SetAlpha(db.lockBoard and 0 or 1) end
     end
 end
-
-ns.STYLE = STYLE
-ns.ACCENT_R, ns.ACCENT_G, ns.ACCENT_B = ACCENT_R, ACCENT_G, ACCENT_B
-ns.DONATE_URL = DONATE_URL
-ns.MEDIA_PATH = MEDIA_PATH
-ns.ICON_PATH = ICON_PATH
-ns.fitText = TacticalUnitBoard.fitFontStringToWidth
-ns.GetSectionGroupLabel = TacticalUnitBoard.resolveSectionGroupLabel
-ns.EnsureSectionOrder = TacticalUnitBoard.prepareSectionOrder
 
 -----------------------------------------------------------------------------
--- Module Class Exports
+-- Hover look, fade (driven only while something moves or the mouse is on it)
 -----------------------------------------------------------------------------
-TacticalUnitBoard.BuildTacticalUnitBoard = ns.BuildTacticalUnitBoard
+function TacticalUnitBoard.ShowHoverUI(show)
+    hoverUI = show and true or false
+    hoverExit = 0
+    local board = TacticalUnitBoard.frame
+    local db = ns.DB()
+    if not board or not db then return end
+    local locked = db.lockBoard
+    local clear = locked and not show
+    for _, bar in pairs(board.sectionBars) do
+        if bar.bg then bar.bg:SetAlpha(clear and 0 or 1) end
+        if bar.accent then bar.accent:SetAlpha(clear and 0 or 1) end
+    end
+    TacticalUnitBoard.UpdateMouse()
+    setShown(board.foldBtn, show)
+    setShown(board.gearBtn, show)
+    setShown(board.lockBtn, show)
+    setShown(board.resizeGrip, show and not locked)
+    if board.titleHover and board.titleHover.SetBackdropBorderColor then
+        board.titleHover:SetBackdropBorderColor(ACCENT_R, ACCENT_G, ACCENT_B, show and 0.90 or 0)
+    end
+    local bg = board.bg
+    if show then
+        bg:SetBackdropColor(0.071, 0.094, 0.122, 0.88)
+        bg:SetBackdropBorderColor(ACCENT_R, ACCENT_G, ACCENT_B, 0.90)
+    else
+        bg:SetBackdropColor(0.071, 0.094, 0.122, locked and 0 or 0.93)
+        bg:SetBackdropBorderColor(0.204, 0.298, 0.357, locked and 0 or 0.90)
+    end
+end
+
+local driver
+local function mouseOnBoard(board)
+    if board.bg:IsMouseOver() or (board.resizeGrip and board.resizeGrip:IsShown() and board.resizeGrip:IsMouseOver()) then return true end
+    return board.titleBar:IsMouseOver()
+end
+
+local function tick(_, elapsed)
+    elapsed = elapsed or 0
+    local board = TacticalUnitBoard.frame
+    local db = ns.DB()
+    if not board or not db then driver:Hide() return end
+    local busy = false
+    local over = mouseOnBoard(board)
+    if not hoverUI and titleHoverSince then
+        busy = true
+        local overTitle = board.titleHover:IsMouseOver()
+        if not overTitle then
+            titleHoverSince = nil
+        elseif TacticalUnitBoard.titleHoverDue(titleHoverSince, ns.Now(), overTitle) then
+            titleHoverSince = nil
+            TacticalUnitBoard.ShowHoverUI(true)
+        end
+    end
+    if hoverUI then
+        busy = true
+        if draggingTitle or draggingSection or over or (board.resizeGrip and board.resizeGrip.sizing) then
+            hoverExit = 0
+        else
+            hoverExit = hoverExit + elapsed
+            if hoverExit >= 0.15 then TacticalUnitBoard.ShowHoverUI(false) end
+        end
+    end
+    if draggingSection and not Kit.InCombat() then
+        busy = true
+        local x, y = GetCursorPosition()
+        local scale = board:GetEffectiveScale() or 1
+        local cy = y / scale
+        if dragBadge and dragBadge:IsShown() then
+            local s = dragBadge:GetEffectiveScale() or 1
+            dragBadge:ClearAllPoints()
+            dragBadge:SetPoint("CENTER", UIParent, "BOTTOMLEFT", x / s, y / s + 16)
+        end
+        TacticalUnitBoard.prepareSectionOrder()
+        for index, key in ipairs(sectionOrder) do
+            local bar = board.sectionBars[key]
+            if bar and bar:IsShown() and key ~= draggingSection then
+                local top, bottom = bar:GetTop(), bar:GetBottom()
+                if top and bottom and cy <= top + 6 and cy >= bottom - 6 then
+                    local from
+                    for i, k in ipairs(sectionOrder) do if k == draggingSection then from = i break end end
+                    if from and from ~= index then
+                        table.remove(sectionOrder, from)
+                        table.insert(sectionOrder, index, draggingSection)
+                        db.sectionOrder = sectionOrder
+                        TacticalUnitBoard.LayoutNow()
+                    end
+                    break
+                end
+            end
+        end
+    end
+    local target = tonumber(db.opacity) or 1
+    -- (no fading in combat: hidden cells could not come back until it ends)
+    local fadeOut = db.fade and not Kit.InCombat() and not (hoverUI or draggingTitle or draggingSection or over
+        or (ns.settingsFrame and ns.settingsFrame:IsShown()))
+    if fadeOut then target = 0 end
+    if db.fade and over then busy = true end
+    if board.ezFaded and not fadeOut then TacticalUnitBoard.SetFaded(false) end
+    local alpha = board:GetAlpha() or 1
+    if math.abs(alpha - target) > 0.005 then
+        busy = true
+        local step = elapsed * 5
+        if alpha < target then alpha = math.min(target, alpha + step) else alpha = math.max(target, alpha - step) end
+        board:SetAlpha(alpha)
+    end
+    -- faded out: nothing of it takes the mouse any more
+    if fadeOut and alpha <= 0.005 and not board.ezFaded then TacticalUnitBoard.SetFaded(true) end
+    if not busy then driver:Hide() end
+end
+
+-- the parts of the board that take the mouse: only while they are drawn
+function TacticalUnitBoard.UpdateMouse()
+    local board = TacticalUnitBoard.frame
+    local db = ns.DB()
+    if not board or not db then return end
+    local faded = board.ezFaded and true or false
+    if board.titleHover then board.titleHover:EnableMouse(not faded) end
+    local clear = faded or (db.lockBoard and not hoverUI)
+    for _, bar in pairs(board.sectionBars) do bar:EnableMouse(not clear) end
+end
+
+-- "show only on mouseover": faded out, its cells are hidden (out of combat)
+-- and a light look at the cursor (10 times a second, only then) wakes it
+local fadeTicker
+local function fadeWatch()
+    local board = TacticalUnitBoard.frame
+    if not (board and board.ezFaded) then
+        if fadeTicker then fadeTicker:Cancel() end
+        fadeTicker = nil
+        return
+    end
+    if mouseOnBoard(board) then TacticalUnitBoard.Wake() end
+end
+
+function TacticalUnitBoard.SetFaded(faded)
+    local board = TacticalUnitBoard.frame
+    if not board or not ns.Protectable() then return end
+    faded = faded and true or false
+    if (board.ezFaded and true or false) == faded then return end
+    board.ezFaded = faded
+    TacticalUnitBoard.LayoutNow()
+    TacticalUnitBoard.UpdateMouse()
+    if faded then
+        if not fadeTicker and C_Timer and C_Timer.NewTicker then fadeTicker = C_Timer.NewTicker(0.1, fadeWatch) end
+    else
+        if fadeTicker then fadeTicker:Cancel() end
+        fadeTicker = nil
+        if ns.Engine then ns.Engine.MarkAll() end
+    end
+end
+
+-- combat starts (still allowed): a faded-out board is shown at once
+function TacticalUnitBoard.BeforeCombat()
+    local board = TacticalUnitBoard.frame
+    local db = ns.DB()
+    if not board or not db then return end
+    if board.ezFaded then TacticalUnitBoard.SetFaded(false) end
+    if db.fade then board:SetAlpha(tonumber(db.opacity) or 1) end
+end
+
+-- (no per-frame work while nothing moves: woken by mouse enter, settings, drags)
+function TacticalUnitBoard.Wake()
+    if not driver then
+        driver = CreateFrame("Frame")
+        driver:Hide()
+        driver:SetScript("OnUpdate", tick)
+    end
+    driver:Show()
+end
+
+-----------------------------------------------------------------------------
+-- Everything again (after a new binding, a language change)
+-----------------------------------------------------------------------------
+function TacticalUnitBoard.RefreshAll()
+    for _, cell in ipairs(ns.Cells.list) do
+        if ns.Protectable() then TacticalUnitBoard.EnsureAuraDisplay(cell) end
+        TacticalUnitBoard.RefreshCell(cell)
+        TacticalUnitBoard.RefreshTooltip(cell)
+    end
+    TacticalUnitBoard.UpdateLabels()
+end
+
+-- the developer check's view of the board (plain values only)
+function TacticalUnitBoard.DevRows()
+    local rows = {}
+    local board = TacticalUnitBoard.frame
+    if not board or not board:IsVisible() then return rows end
+    for _, cell in ipairs(ns.Cells.list) do
+        if #rows >= 60 then break end
+        if cell:IsVisible() and cell.icon then
+            local okT, tex = pcall(cell.icon.GetTexture, cell.icon)
+            local okD, desat = pcall(cell.icon.IsDesaturated, cell.icon)
+            local b = cell.bound or {}
+            local about = ns.Cells.LeftChoice(cell)
+            rows[#rows + 1] = {
+                name = Kit.Str(cell.nameText:GetText()), badge = Kit.Str(cell.badgeText:GetText()),
+                icon = okT and ns.Plain(tex) or nil, desaturated = okD and Kit.Bool(desat) or nil,
+                alpha = Kit.Num(cell.face:GetAlpha()), outOfRangeAlpha = Kit.Num(cell.oorBadgeHost:GetAlpha()),
+                unit = ns.Cells.Unit(cell), cell = cell:GetName(),
+                left = about and about.castText or (b.dispel1 and b.dispel1.name) or nil,
+                right = (b.right and b.right.castText) or (b.dispel2 and b.dispel2.name) or nil,
+                stale = ns.Cells.Stale(cell) or nil,
+            }
+        end
+    end
+    return rows
+end

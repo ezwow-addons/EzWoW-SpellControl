@@ -29,13 +29,17 @@
 
 Libs\EzWoWGamePad\GamePad.lua
 Libs\EzWoWShare\Share.lua
+Libs\EzWoWKit\Kit.lua
 Core\Locales.lua
 Core\UIKit.lua
 Data\Spells.lua
 Data\TalentBuilds.lua
 Core\Init.lua
-Modules\SpellScanner.lua
-Modules\SecureAttributes.lua
+Modules\SpellBook.lua
+Modules\Auras.lua
+Modules\Planner.lua
+Modules\Sequence.lua
+Modules\Cells.lua
 Modules\SpellUprank.lua
 Modules\TrainerSpells.lua
 Modules\TalentBuilds.lua
@@ -43,3 +47,4 @@ UI\MicroBoard.lua
 UI\LanguageDropdown.lua
 UI\SpellsByLevel.lua
 UI\OptionsWindow.lua
+Modules\Engine.lua

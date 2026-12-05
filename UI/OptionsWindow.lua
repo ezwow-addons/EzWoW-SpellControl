@@ -13,8 +13,17 @@ local DONATE_URL = ns.DONATE_URL
 local MEDIA_PATH = ns.MEDIA_PATH
 local ICON_PATH = ns.ICON_PATH
 local fitFontStringToWidth = ns.fitText
-local resolveSectionGroupLabel = ns.GetSectionGroupLabel
-local prepareSectionOrder = ns.EnsureSectionOrder
+local Kit = ns.Kit
+
+-- a setting that changes the board or the clicks: secure parts follow after combat
+function ns.OnSettingChanged()
+    if Kit.InCombat() then ns.Print(ns:L("MSG_AFTER_COMBAT")) end
+    ns.Cells.ConfigureHeaders()
+    ns.Board.Layout()
+    if ns.Engine then ns.Engine.MarkAll() end
+    ns.Cells.Dirty()
+    ns.Board.UpdateLabels()
+end
 
 -----------------------------------------------------------------------------
 -- Show Donate Popup
@@ -89,29 +98,8 @@ function ns:ShowDonatePopup()
 end
 
 function ns:CycleSelectedBuffSlot(slotNum)
-    if not EzWoW_SpellControlDB then return end
-    local keys = { "AUTO" }
-    for _, buttonWidget in ipairs(self.learnedBuffDefs) do
-        if buttonWidget.isLearned then
-            table.insert(keys, buttonWidget.key)
-        end
-    end
-    if slotNum == 2 then
-        table.insert(keys, "NONE")
-    end
-
-    local classToken = self.playerClass
-    local targetTable = (slotNum == 2) and EzWoW_SpellControlDB.selectedBuffSlot2ByClass or EzWoW_SpellControlDB.selectedBuffSlot1ByClass
-    local lookupKey = self:GetEffectiveBuffSlotKey(slotNum)
-    local nextIdx = 1
-    for index, entryKey in ipairs(keys) do
-        if entryKey == lookupKey then
-            nextIdx = (index % #keys) + 1
-            break
-        end
-    end
-    targetTable[classToken] = keys[nextIdx]
-    self:ScanAllActiveUnits()
+    ns.Planner.CycleSlot(slotNum)
+    ns.OnSettingChanged()
     self:RefreshSettingsTexts()
 end
 
@@ -121,7 +109,7 @@ function ns:CreateSettingsWindow()
     local config = CreateFrame("Frame", "EzWoWSpellControlSettings", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
     -- (taller than the screen: shrunk to fit, Libs/EzWoWGamePad)
     if ns.GamePad and ns.GamePad.KeepOnScreen then ns.GamePad.KeepOnScreen(config) end
-    config:SetSize(420, 950)
+    config:SetSize(420, 998)
     config:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
     config:SetFrameStrata("FULLSCREEN_DIALOG")
     config:SetToplevel(true)
@@ -145,7 +133,7 @@ function ns:CreateSettingsWindow()
     top:EnableMouse(true)
     top:RegisterForDrag("LeftButton")
     top:SetScript("OnDragStart", function()
-        if not (InCombatLockdown and InCombatLockdown()) then config:StartMoving() end
+        if not Kit.InCombat() then config:StartMoving() end
     end)
     top:SetScript("OnDragStop", function()
         config:StopMovingOrSizing()
@@ -219,18 +207,11 @@ function ns:CreateSettingsWindow()
         themeColor:SetScript("OnClick", function(self)
             if not EzWoW_SpellControlDB then return end
             EzWoW_SpellControlDB[dbKey] = not not self:GetChecked()
-            if dbKey == "unified" or dbKey == "growUp" then
-                EzWoW_SpellControlDB.manualHeight = nil
+            if dbKey == "growUp" then EzWoW_SpellControlDB.manualHeight = nil end
+            if dbKey == "combatSoundAlert" or dbKey == "soundAlert" then
+                Kit.Defer("EzWoW-SpellControl.sounds", ns.Engine.UpdateAuraSounds)
             end
-            if InCombatLockdown and InCombatLockdown() then
-                -- unit list and cells must change together; PLAYER_REGEN_ENABLED applies both
-                ns.pendingSecureUpdate = true
-                ns:RefreshSettingsTexts()
-                return
-            end
-            ns:RebuildActiveUnits()
-            ns:LayoutBoardCells()
-            ns:ScanAllActiveUnits()
+            ns.OnSettingChanged()
             ns:RefreshSettingsTexts()
         end)
         themeColor:SetScript("OnEnter", function(self)
@@ -246,25 +227,26 @@ function ns:CreateSettingsWindow()
         return { check = themeColor, text = resolvedValue, dbKey = dbKey, labelKey = labelKey }
     end
 
-    config:SetSize(420, 950)
     config.secGeneral = section(-66)
     config.checks = {
-        optionCheck("smartBuff",       -90,  "OPT_SMART_BUFF"),
-        optionCheck("autoDownrank",    -114, "OPT_AUTO_DOWNRANK"),
-        optionCheck("trackSecondBuff", -138, "OPT_TRACK_SECOND_BUFF"),
-        optionCheck("groupBuffAuto",   -162, "OPT_GROUP_BUFF_AUTO"),
-        optionCheck("soundAlert",      -186, "OPT_SOUND_ALERT"),
-        optionCheck("showSolo",        -210, "OPT_SHOW_SOLO"),
-        optionCheck("showTarget",      -234, "OPT_SHOW_TARGET"),
-        optionCheck("keepTargetCell",  -258, "OPT_KEEP_TARGET_CELL"),
-        optionCheck("showPets",        -282, "OPT_SHOW_PETS"),
-        optionCheck("growUp",          -306, "OPT_GROW_UP"),
-        optionCheck("spellUprank",     -330, "OPT_SPELL_UPRANK"),
+        optionCheck("smartBuff",        -90,  "OPT_SMART_BUFF"),
+        optionCheck("autoDownrank",     -114, "OPT_AUTO_DOWNRANK"),
+        optionCheck("trackSecondBuff",  -138, "OPT_TRACK_SECOND_BUFF"),
+        optionCheck("groupBuffAuto",    -162, "OPT_GROUP_BUFF_AUTO"),
+        optionCheck("soundAlert",       -186, "OPT_SOUND_ALERT"),
+        optionCheck("combatSoundAlert", -210, "OPT_COMBAT_SOUND"),
+        optionCheck("stopcastDispel",   -234, "OPT_STOPCAST_DISPEL"),
+        optionCheck("showSolo",         -258, "OPT_SHOW_SOLO"),
+        optionCheck("showTarget",       -282, "OPT_SHOW_TARGET"),
+        optionCheck("keepTargetCell",   -306, "OPT_KEEP_TARGET_CELL"),
+        optionCheck("showPets",         -330, "OPT_SHOW_PETS"),
+        optionCheck("growUp",           -354, "OPT_GROW_UP"),
+        optionCheck("spellUprank",      -378, "OPT_SPELL_UPRANK"),
     }
 
     -- raid groups this player looks after (1-8); off groups get no cells in a raid
     local raidGroupsLabel = config:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    raidGroupsLabel:SetPoint("TOPLEFT", 24, -364)
+    raidGroupsLabel:SetPoint("TOPLEFT", 24, -412)
     raidGroupsLabel:SetWidth(118)
     raidGroupsLabel:SetJustifyH("LEFT")
     config.raidGroupsLabel = raidGroupsLabel
@@ -272,7 +254,7 @@ function ns:CreateSettingsWindow()
     for groupNum = 1, 8 do
         local groupBtn = CreateFrame("Button", nil, config, BackdropTemplateMixin and "BackdropTemplate" or nil)
         groupBtn:SetSize(28, 24)
-        groupBtn:SetPoint("TOPLEFT", 148 + (groupNum - 1) * 31, -358)
+        groupBtn:SetPoint("TOPLEFT", 148 + (groupNum - 1) * 31, -406)
         ns.UIKit:ApplyBackdrop(groupBtn)
         local groupText = groupBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
         groupText:SetPoint("CENTER")
@@ -284,14 +266,7 @@ function ns:CreateSettingsWindow()
             EzWoW_SpellControlDB.raidGroups = EzWoW_SpellControlDB.raidGroups or {}
             local groups = EzWoW_SpellControlDB.raidGroups
             groups[self.groupNum] = (groups[self.groupNum] == false) and true or false
-            if InCombatLockdown and InCombatLockdown() then
-                ns.pendingSecureUpdate = true
-                DEFAULT_CHAT_FRAME:AddMessage("|cff5CE0B8EzWoW - Spell Control:|r " .. ns:L("MSG_AFTER_COMBAT"))
-            else
-                ns:RebuildActiveUnits()
-                ns:LayoutBoardCells()
-                ns:ScanAllActiveUnits()
-            end
+            ns.OnSettingChanged()
             ns:RefreshSettingsTexts()
         end)
         groupBtn:SetScript("OnEnter", function(self)
@@ -310,7 +285,7 @@ function ns:CreateSettingsWindow()
         config.raidGroupBtns[groupNum] = groupBtn
     end
 
-    config.secSpells = section(-398)
+    config.secSpells = section(-446)
 
     local function constructSelectBtn(x, y, w, onClick)
         local buttonWidget = CreateFrame("Button", nil, config, BackdropTemplateMixin and "BackdropTemplate" or nil)
@@ -329,8 +304,8 @@ function ns:CreateSettingsWindow()
         return buttonWidget
     end
 
-    config.slot1Btn = constructSelectBtn(20, -424, 187, function() ns:CycleSelectedBuffSlot(1) end)
-    config.slot2Btn = constructSelectBtn(213, -424, 187, function() ns:CycleSelectedBuffSlot(2) end)
+    config.slot1Btn = constructSelectBtn(20, -472, 187, function() ns:CycleSelectedBuffSlot(1) end)
+    config.slot2Btn = constructSelectBtn(213, -472, 187, function() ns:CycleSelectedBuffSlot(2) end)
     -- Hover help: these boxes change the buff on each click
     for slotNum, slotBtn in ipairs({ config.slot1Btn, config.slot2Btn }) do
         slotBtn:HookScript("OnEnter", function(self)
@@ -344,7 +319,7 @@ function ns:CreateSettingsWindow()
     end
 
     local learnedPanel = CreateFrame("Frame", nil, config, BackdropTemplateMixin and "BackdropTemplate" or nil)
-    learnedPanel:SetPoint("TOPLEFT", 20, -457)
+    learnedPanel:SetPoint("TOPLEFT", 20, -505)
     learnedPanel:SetSize(380, 44)
     ns.UIKit:ApplyBackdrop(learnedPanel)
     learnedPanel:SetBackdropColor(0.055, 0.075, 0.098, 0.90)
@@ -361,7 +336,7 @@ function ns:CreateSettingsWindow()
     learnedBox:SetTextColor(0.655, 0.725, 0.773)
     config.learnedBox = learnedBox
 
-    config.langBtn = constructSelectBtn(20, -509, 380, nil)
+    config.langBtn = constructSelectBtn(20, -557, 380, nil)
     -- click the box, then pick a language from the list
     local langItems = {}
     for index, entryValue in ipairs(ns.SUPPORTED_LANGS) do langItems[index] = { value = entryValue.code, text = entryValue.label } end
@@ -377,7 +352,7 @@ function ns:CreateSettingsWindow()
         end,
     })
 
-    config.secControls = section(-548)
+    config.secControls = section(-596)
 
     local function stepper(x, y, getVal, setVal, minVal, maxVal, step)
         local formatLocalizedLabel = config:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
@@ -414,43 +389,43 @@ function ns:CreateSettingsWindow()
     end
 
     config.sizeLabel, config.sizeValue = stepper(
-        20, -576,
+        20, -624,
         function() return (EzWoW_SpellControlDB and EzWoW_SpellControlDB.cellSize) or 30 end,
         function(entryValue)
             if not EzWoW_SpellControlDB then return end
             EzWoW_SpellControlDB.cellSize = entryValue
             EzWoW_SpellControlDB.manualWidth = nil
             EzWoW_SpellControlDB.manualHeight = nil
-            ns:LayoutBoardCells()
-            ns:UpdateBoardVisuals()
+            ns.OnSettingChanged()
+            ns.Board.RefreshAll()
         end,
         20, 64, 2
     )
 
     config.raidSizeLabel, config.raidSizeValue = stepper(
-        210, -576,
+        210, -624,
         function() return (EzWoW_SpellControlDB and EzWoW_SpellControlDB.raidCellSize) or 24 end,
         function(entryValue)
             if not EzWoW_SpellControlDB then return end
             EzWoW_SpellControlDB.raidCellSize = entryValue
             EzWoW_SpellControlDB.manualWidth = nil
             EzWoW_SpellControlDB.manualHeight = nil
-            ns:LayoutBoardCells()
-            ns:UpdateBoardVisuals()
+            ns.OnSettingChanged()
+            ns.Board.RefreshAll()
         end,
         20, 64, 2
     )
 
     config.colsLabel, config.colsValue = stepper(
-        20, -610,
+        20, -658,
         function() return (EzWoW_SpellControlDB and EzWoW_SpellControlDB.columns) or 5 end,
         function(entryValue)
             if not EzWoW_SpellControlDB then return end
             EzWoW_SpellControlDB.columns = entryValue
             EzWoW_SpellControlDB.manualWidth = nil
             EzWoW_SpellControlDB.manualHeight = nil
-            ns:LayoutBoardCells()
-            ns:UpdateBoardVisuals()
+            ns.OnSettingChanged()
+            ns.Board.RefreshAll()
         end,
         1, 10, 1
     )
@@ -459,27 +434,29 @@ function ns:CreateSettingsWindow()
         return math.floor(((EzWoW_SpellControlDB and EzWoW_SpellControlDB.opacity) or 1) * 100 + 0.5)
     end
     config.alphaLabel, config.alphaValue = stepper(
-        210, -610,
+        210, -658,
         opacityPct,
         function(entryValue)
             if EzWoW_SpellControlDB then EzWoW_SpellControlDB.opacity = entryValue / 100 end
+            ns.Board.Wake()
         end,
         30, 100, 10
     )
 
     -- buffs running out within this many minutes count as missing (0 = off)
     config.expireLabel, config.expireValue = stepper(
-        210, -645,
+        210, -693,
         function() return (EzWoW_SpellControlDB and tonumber(EzWoW_SpellControlDB.expiringMinutes)) or 0 end,
         function(entryValue)
             if not EzWoW_SpellControlDB then return end
             EzWoW_SpellControlDB.expiringMinutes = entryValue
-            ns:ScanAllActiveUnits()
+            ns.Engine.MarkAll()
+            ns.Cells.Dirty()
         end,
         0, 10, 1
     )
     local expireHover = CreateFrame("Frame", nil, config)
-    expireHover:SetPoint("TOPLEFT", config, "TOPLEFT", 210, -645)
+    expireHover:SetPoint("TOPLEFT", config, "TOPLEFT", 210, -693)
     expireHover:SetSize(92, 29)
     expireHover:EnableMouse(true)
     expireHover:SetScript("OnEnter", function(self)
@@ -493,7 +470,7 @@ function ns:CreateSettingsWindow()
 
     local fadeCheck = CreateFrame("CheckButton", nil, config, "UICheckButtonTemplate")
     fadeCheck:SetSize(26, 26)
-    fadeCheck:SetPoint("TOPLEFT", 20, -645)
+    fadeCheck:SetPoint("TOPLEFT", 20, -693)
     local fadeText = config:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     fadeText:SetPoint("LEFT", fadeCheck, "RIGHT", 4, 0)
     fadeText:SetWidth(160)
@@ -501,6 +478,7 @@ function ns:CreateSettingsWindow()
     fadeText:SetTextColor(0.929, 0.957, 0.969)
     fadeCheck:SetScript("OnClick", function(self)
         if EzWoW_SpellControlDB then EzWoW_SpellControlDB.fade = not not self:GetChecked() end
+        ns.Board.Wake()
     end)
     fadeCheck:SetScript("OnEnter", function(self)
         if GameTooltip and fadeText:GetText() then
@@ -540,67 +518,54 @@ function ns:CreateSettingsWindow()
         return buttonWidget
     end
 
-    config.lockBtn = actionBtn(20, -678, function()
+    config.lockBtn = actionBtn(20, -726, function()
         if not EzWoW_SpellControlDB then return end
         EzWoW_SpellControlDB.lockBoard = not EzWoW_SpellControlDB.lockBoard
-        ns:LayoutBoardCells()
+        ns.Board.Layout()
+        ns.Board.ShowHoverUI(false)
         ns:RefreshSettingsTexts()
     end)
 
-    config.visBtn = actionBtn(219, -678, function()
+    config.visBtn = actionBtn(219, -726, function()
         if not EzWoW_SpellControlDB then return end
         EzWoW_SpellControlDB.showBoard = not EzWoW_SpellControlDB.showBoard
-        if InCombatLockdown and InCombatLockdown() then
-            DEFAULT_CHAT_FRAME:AddMessage("|cff5CE0B8EzWoW - Spell Control:|r " .. ns:L("MSG_AFTER_COMBAT"))
-        end
-        ns:LayoutBoardCells()
+        if Kit.InCombat() then ns.Print(ns:L("MSG_AFTER_COMBAT")) end
+        ns.Board.Layout()
         ns:RefreshSettingsTexts()
     end)
 
-    config.expandBtn = actionBtn(20, -713, function()
+    config.expandBtn = actionBtn(20, -761, function()
         if not EzWoW_SpellControlDB then return end
-        EzWoW_SpellControlDB.collapsed = false
         EzWoW_SpellControlDB.collapsedGroups = { buff = false, cleanse = false }
-        ns:LayoutBoardCells()
+        if Kit.InCombat() then ns.Print(ns:L("MSG_AFTER_COMBAT")) end
+        ns.Board.Layout()
         ns:RefreshSettingsTexts()
     end)
 
-    config.collapseBtn = actionBtn(219, -713, function()
+    config.collapseBtn = actionBtn(219, -761, function()
         if not EzWoW_SpellControlDB then return end
-        EzWoW_SpellControlDB.collapsed = true
         EzWoW_SpellControlDB.collapsedGroups = { buff = true, cleanse = true }
-        ns:LayoutBoardCells()
+        if Kit.InCombat() then ns.Print(ns:L("MSG_AFTER_COMBAT")) end
+        ns.Board.Layout()
         ns:RefreshSettingsTexts()
     end)
 
-    config.refreshBtn = actionBtn(20, -748, function()
-        ns:ScanLearnedSpells()
-        ns:RebuildActiveUnits()
-        ns:LayoutBoardCells()
-        ns:ScanAllActiveUnits()
+    config.refreshBtn = actionBtn(20, -796, function()
+        ns.Engine.SpellsChanged()
+        ns.OnSettingChanged()
         ns:RefreshSettingsTexts()
     end)
 
-    config.resetPosBtn = actionBtn(219, -748, function()
-        if InCombatLockdown and InCombatLockdown() then
-            DEFAULT_CHAT_FRAME:AddMessage("|cff5CE0B8EzWoW - Spell Control:|r " .. ns:L("MSG_COMBAT_BLOCKED"))
+    config.resetPosBtn = actionBtn(219, -796, function()
+        if Kit.InCombat() then
+            ns.Print(ns:L("MSG_COMBAT_BLOCKED"))
             return
         end
-        if EzWoW_SpellControlDB then
-            EzWoW_SpellControlDB.boardPoint = nil
-            EzWoW_SpellControlDB.manualWidth = nil
-            EzWoW_SpellControlDB.manualHeight = nil
-            EzWoW_SpellControlDB.sectionOrder = { "buff", "cleanse" }
-        end
-        if ns.boardFrame then
-            ns.boardFrame:ClearAllPoints()
-            ns.boardFrame:SetPoint("CENTER", UIParent, "CENTER", -260, 60)
-        end
-        ns:LayoutBoardCells()
-        DEFAULT_CHAT_FRAME:AddMessage("|cff5CE0B8EzWoW - Spell Control:|r " .. ns:L("MSG_POS_RESET"))
+        ns.Board.ResetPosition()
+        ns.Print(ns:L("MSG_POS_RESET"))
     end)
 
-    config.spellsByLevelBtn = actionBtn(20, -783, function()
+    config.spellsByLevelBtn = actionBtn(20, -831, function()
         if ns.ToggleSpellsByLevel then ns:ToggleSpellsByLevel() end
     end)
 
@@ -632,8 +597,8 @@ function ns:CreateSettingsWindow()
         return { check = check, text = label, dbKey = dbKey, width = width }
     end
 
-    config.levelUpNoticeCheck = simpleCheck("levelUpSpellNotice", 219, -785, 150)
-    config.spellbookDockCheck = simpleCheck("spellbookDock", 20, -818, 345, function()
+    config.levelUpNoticeCheck = simpleCheck("levelUpSpellNotice", 219, -833, 150)
+    config.spellbookDockCheck = simpleCheck("spellbookDock", 20, -866, 345, function()
         if ns.UpdateSpellbookPanel then ns:UpdateSpellbookPanel() end
     end)
 
@@ -673,7 +638,11 @@ function ns:CreateSettingsWindow()
     local version = getMeta and getMeta("EzWoW-SpellControl", "Version")
     foot:SetText("EzWoW - Spell Control" .. (version and (" v" .. version) or "") .. "  ·  /ezsc")
 
-    config:SetScript("OnShow", function() ns:RefreshSettingsTexts() end)
+    config:SetScript("OnShow", function()
+        ns:RefreshSettingsTexts()
+        ns.Board.Wake()
+    end)
+    config:SetScript("OnHide", function() ns.Board.Wake() end)
 
     self.settingsFrame = config
     self:RefreshSettingsTexts()
@@ -710,16 +679,15 @@ function ns:RefreshSettingsTexts()
         end
     end
 
-    local classToken = self.playerClass
-    local s1Def = self:GetSelectedBuffSlot1Def()
-    local s2Def = self:GetSelectedBuffSlot2Def()
+    local s1Def = ns.Planner.SlotDef(1)
+    local s2Def = ns.Planner.SlotDef(2)
 
-    local rawSlot1 = self:GetEffectiveBuffSlotKey(1)
+    local rawSlot1 = ns.Planner.SlotKey(1)
     local slot1Name = (rawSlot1 == "AUTO") and self:L("OPT_AUTO")
         or ((s1Def and s1Def.displayName) or self:L("SPELL_NOT_LEARNED"))
     fitFontStringToWidth(themeColor.slot1Btn.label, self:L("OPT_PRIMARY_BUFF") .. " " .. slot1Name .. " ▼", 177, 12, 9)
 
-    local rawSlot2 = self:GetEffectiveBuffSlotKey(2)
+    local rawSlot2 = ns.Planner.SlotKey(2)
     local slot2Name
     if rawSlot2 == "NONE" then
         slot2Name = self:L("OPT_NONE")
@@ -734,23 +702,23 @@ function ns:RefreshSettingsTexts()
     local rTag = "[" .. self:L("SHORT_CLICK_R") .. "] "
 
     local buffParts = {}
-    for _, buttonWidget in ipairs(self.learnedBuffDefs) do
-        if buttonWidget.isLearned and buttonWidget.highestSingle then
+    for _, d in ipairs(ns.Book.LearnedBuffs()) do
+        if d.highestSingle then
             local prefix = ""
-            if s1Def and buttonWidget.key == s1Def.key then
+            if s1Def and d.key == s1Def.key then
                 prefix = lTag
-            elseif s2Def and buttonWidget.key == s2Def.key then
+            elseif s2Def and d.key == s2Def.key then
                 prefix = rTag
             end
-            table.insert(buffParts, prefix .. buttonWidget.highestSingle.name)
+            table.insert(buffParts, prefix .. tostring(d.highestSingle.name or d.displayName))
         end
     end
     local buffStr = (#buffParts > 0) and table.concat(buffParts, ", ") or self:L("SPELL_NOT_LEARNED")
 
     local dispelParts = {}
-    for _, dataEntry in ipairs(self.learnedDispelList) do
-        local prefix = (dataEntry.buttonSlot == 2) and rTag or lTag
-        table.insert(dispelParts, prefix .. (dataEntry.fullCastName or dataEntry.name))
+    for _, d in ipairs(ns.Book.model.dispels or {}) do
+        local prefix = (d.buttonSlot == 2) and rTag or lTag
+        table.insert(dispelParts, prefix .. tostring(d.name))
     end
     local dispelStr = (#dispelParts > 0) and table.concat(dispelParts, ", ") or self:L("SPELL_NOT_LEARNED")
 
@@ -808,7 +776,6 @@ function ns:ToggleSettingsWindow()
     if windowFrame:IsShown() then
         windowFrame:Hide()
     else
-        self:ScanLearnedSpells()
         self:RefreshSettingsTexts()
         windowFrame:Show()
         windowFrame:Raise()
@@ -893,27 +860,23 @@ end
 -- Refresh All Ui
 -----------------------------------------------------------------------------
 function ns:RefreshAllUI()
-    if self.boardFrame then
-        self.boardFrame.title:SetText(self:L("BOARD_TITLE"))
-        self:LayoutBoardCells()
+    local board = ns.Board.frame
+    if board then
+        board.title:SetText(self:L("BOARD_TITLE"))
+        ns.Board.Layout()
     end
-
     if self.canvasPanel then
         self.canvasPanel.desc:SetText(self:L("CANVAS_DESC"))
         self.canvasPanel.openBtn.label:SetText(self:L("CANVAS_OPEN_BTN"))
         ns.UIKit:FitFontString(self.canvasPanel.openBtn.label, 212, 1)
         self.canvasPanel.slashInfo:SetText(self:L("CANVAS_SLASH_INFO"))
     end
-
     self:RefreshSettingsTexts()
-    self:UpdateBoardVisuals()
-    if self.RefreshSpellsByLevel then
-        self:RefreshSpellsByLevel()
-    end
+    ns.Board.RefreshAll()
+    if self.RefreshSpellsByLevel then self:RefreshSpellsByLevel() end
 end
 
 function ns:InitUI()
-    self:BuildTacticalUnitBoard()
     self:CreateSettingsWindow()
     self:RegisterBlizzardCanvasLauncher()
     self:RefreshAllUI()
@@ -925,50 +888,34 @@ SLASH_EZWOWSPELLCONTROL3 = "/스펠컨트롤"
 SLASH_EZWOWSPELLCONTROL4 = "/ezbc"
 SLASH_EZWOWSPELLCONTROL5 = "/버프해제"
 SlashCmdList["EZWOWSPELLCONTROL"] = function(msg)
-    local cmd = string.lower(strtrim(msg or ""))
+    local cmd = string.lower((tostring(msg or ""):gsub("^%s+", ""):gsub("%s+$", "")))
     if cmd == "board" or cmd == "toggle" then
         if EzWoW_SpellControlDB then
             EzWoW_SpellControlDB.showBoard = not EzWoW_SpellControlDB.showBoard
-            if InCombatLockdown and InCombatLockdown() then
-                DEFAULT_CHAT_FRAME:AddMessage("|cff5CE0B8EzWoW - Spell Control:|r " .. ns:L("MSG_AFTER_COMBAT"))
-            end
+            if Kit.InCombat() then ns.Print(ns:L("MSG_AFTER_COMBAT")) end
             ns:RefreshAllUI()
         end
     elseif cmd == "lock" then
         if EzWoW_SpellControlDB then
             EzWoW_SpellControlDB.lockBoard = not EzWoW_SpellControlDB.lockBoard
             ns:RefreshAllUI()
-            DEFAULT_CHAT_FRAME:AddMessage("|cff5CE0B8EzWoW - Spell Control:|r " .. ns:L(EzWoW_SpellControlDB.lockBoard and "MSG_LOCKED" or "MSG_UNLOCKED"))
-            if InCombatLockdown and InCombatLockdown() then
-                DEFAULT_CHAT_FRAME:AddMessage("|cff5CE0B8EzWoW - Spell Control:|r " .. ns:L("MSG_AFTER_COMBAT"))
-            end
+            ns.Print(ns:L(EzWoW_SpellControlDB.lockBoard and "MSG_LOCKED" or "MSG_UNLOCKED"))
+            if Kit.InCombat() then ns.Print(ns:L("MSG_AFTER_COMBAT")) end
         end
     elseif cmd == "spells" or cmd == "spell" or cmd == "주문" or cmd == "스킬" then
         if ns.ToggleSpellsByLevel then ns:ToggleSpellsByLevel() end
     elseif cmd == "help" or cmd == "?" then
-        DEFAULT_CHAT_FRAME:AddMessage("|cff5CE0B8EzWoW - Spell Control:|r " .. ns:L("MSG_HELP"))
+        ns.Print(ns:L("MSG_HELP"))
     elseif cmd == "reset" then
-        if InCombatLockdown and InCombatLockdown() then
-            DEFAULT_CHAT_FRAME:AddMessage("|cff5CE0B8EzWoW - Spell Control:|r " .. ns:L("MSG_COMBAT_BLOCKED"))
+        if Kit.InCombat() then
+            ns.Print(ns:L("MSG_COMBAT_BLOCKED"))
             return
         end
-        if EzWoW_SpellControlDB then
-            EzWoW_SpellControlDB.boardPoint = nil
-            EzWoW_SpellControlDB.manualWidth = nil
-            EzWoW_SpellControlDB.manualHeight = nil
-            EzWoW_SpellControlDB.sectionOrder = { "buff", "cleanse" }
-        end
-        if ns.boardFrame then
-            ns.boardFrame:ClearAllPoints()
-            ns.boardFrame:SetPoint("CENTER", UIParent, "CENTER", -260, 60)
-        end
+        ns.Board.ResetPosition()
         ns:RefreshAllUI()
-        DEFAULT_CHAT_FRAME:AddMessage("|cff5CE0B8EzWoW - Spell Control:|r " .. ns:L("MSG_POS_RESET"))
+        ns.Print(ns:L("MSG_POS_RESET"))
     else
         ns:ToggleSettingsWindow()
     end
 end
 
-if IsLoggedIn and IsLoggedIn() and ns.InitializeSpellControlEngine then
-    ns:InitializeSpellControlEngine()
-end

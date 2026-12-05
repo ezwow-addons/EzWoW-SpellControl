@@ -1257,6 +1257,72 @@ ns.Locales.ruRU = lRuru
 ns.Locales.zhCN = lZhcn
 ns.Locales.zhTW = lZhtw
 
+-- keys added with the 2026-12 board (dispel click, combat sound, reagents, combat note)
+local EXTRA = {
+    enUS = {
+        OPT_KEEP_TARGET_CELL = "Keep a row for the friendly target cell",
+        OPT_COMBAT_SOUND = "Debuff sound in combat too (game alert)",
+        OPT_STOPCAST_DISPEL = "Dispel click stops my current cast",
+        TIP_REAGENT_WAIVED = "Reagent: not needed",
+        TIP_COMBAT_FIXED = "In combat: clicks keep the spells set before the fight",
+    },
+    koKR = {
+        OPT_KEEP_TARGET_CELL = "우호 대상 칸 자리를 늘 비워 두기",
+        OPT_COMBAT_SOUND = "전투 중에도 디버프 소리 (게임 알림)",
+        OPT_STOPCAST_DISPEL = "해제 클릭 시 시전 중인 주문 멈추기",
+        TIP_REAGENT_WAIVED = "재료: 필요 없음",
+        TIP_COMBAT_FIXED = "전투 중: 클릭은 전투 전에 정한 주문을 씁니다",
+    },
+    deDE = {
+        OPT_KEEP_TARGET_CELL = "Platz für die Zelle des freundlichen Ziels freihalten",
+        OPT_COMBAT_SOUND = "Debuff-Ton auch im Kampf (Spielhinweis)",
+        OPT_STOPCAST_DISPEL = "Reinigungs-Klick bricht meinen Zauber ab",
+        TIP_REAGENT_WAIVED = "Reagenz: nicht nötig",
+        TIP_COMBAT_FIXED = "Im Kampf: Klicks behalten die Zauber von vor dem Kampf",
+    },
+    frFR = {
+        OPT_KEEP_TARGET_CELL = "Garder la place de la case de la cible amicale",
+        OPT_COMBAT_SOUND = "Son d'affaiblissement aussi en combat (alerte du jeu)",
+        OPT_STOPCAST_DISPEL = "Le clic de dissipation interrompt mon sort",
+        TIP_REAGENT_WAIVED = "Composant : inutile",
+        TIP_COMBAT_FIXED = "En combat : les clics gardent les sorts d'avant le combat",
+    },
+    esES = {
+        OPT_KEEP_TARGET_CELL = "Reservar el espacio de la casilla del objetivo amistoso",
+        OPT_COMBAT_SOUND = "Sonido de perjuicio también en combate (aviso del juego)",
+        OPT_STOPCAST_DISPEL = "El clic de disipar interrumpe mi hechizo",
+        TIP_REAGENT_WAIVED = "Componente: no necesario",
+        TIP_COMBAT_FIXED = "En combate: los clics mantienen los hechizos de antes",
+    },
+    ruRU = {
+        OPT_KEEP_TARGET_CELL = "Оставлять место для ячейки дружественной цели",
+        OPT_COMBAT_SOUND = "Звук дебаффа и в бою (сигнал игры)",
+        OPT_STOPCAST_DISPEL = "Клик снятия прерывает мой каст",
+        TIP_REAGENT_WAIVED = "Реагент: не нужен",
+        TIP_COMBAT_FIXED = "В бою: клики используют заклинания, выбранные до боя",
+    },
+    zhCN = {
+        OPT_KEEP_TARGET_CELL = "始终保留友方目标格的位置",
+        OPT_COMBAT_SOUND = "战斗中也播放减益提示音（游戏提示）",
+        OPT_STOPCAST_DISPEL = "驱散点击会打断我正在施放的法术",
+        TIP_REAGENT_WAIVED = "材料：不需要",
+        TIP_COMBAT_FIXED = "战斗中：点击沿用战斗前设定的法术",
+    },
+    zhTW = {
+        OPT_KEEP_TARGET_CELL = "始終保留友方目標格的位置",
+        OPT_COMBAT_SOUND = "戰鬥中也播放減益提示音（遊戲提示）",
+        OPT_STOPCAST_DISPEL = "驅散點擊會打斷我正在施放的法術",
+        TIP_REAGENT_WAIVED = "材料：不需要",
+        TIP_COMBAT_FIXED = "戰鬥中：點擊沿用戰鬥前設定的法術",
+    },
+}
+for code, keys in pairs(EXTRA) do
+    local target = ns.Locales[code]
+    if target then
+        for k, v in pairs(keys) do target[k] = v end
+    end
+end
+
 ns.SUPPORTED_LANGS = {
     { code = "Auto", label = "Auto" },
     { code = "koKR", label = "한국어" },

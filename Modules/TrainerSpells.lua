@@ -1,7 +1,7 @@
 --===========================================================================
 -- EzWoW - Spell Control
--- Modules/TrainerSpells.lua : Class Trainer Capture, Spells-by-Level Data,
---                             Level-up Notice & Spell Tooltip Rank Hints
+-- Modules/TrainerSpells.lua : class trainer list, spells-by-level data,
+--                             level-up notice, spell tooltip rank hints
 --===========================================================================
 local ADDON_NAME, ns = ...
 -- every EzWoW line on the game's tooltips can be turned off at once (Game Menu >
@@ -90,20 +90,14 @@ if not (_G.EzWoWTooltipTagSizer and (tonumber(_G.EzWoWTooltipTagSizer.version) o
     end
 end
 local type, pairs, ipairs, tonumber, tostring, select, pcall = type, pairs, ipairs, tonumber, tostring, select, pcall
+local Kit = ns.Kit
 
 local TrainerSpells = ns.TrainerSpells or {}
 ns.TrainerSpells = TrainerSpells
 
-local issecretvalue = _G.issecretvalue or function() return false end
-local CHAT_PREFIX = "|cff5CE0B8EzWoW - Spell Control:|r "
-
 local function plain(val)
-    if val == nil or issecretvalue(val) then return nil end
+    if val == nil or Kit.IsSecret(val) then return nil end
     return val
-end
-
-local function inCombat()
-    return InCombatLockdown and InCombatLockdown() and true or false
 end
 
 local function rankNumber(rankText)
@@ -113,13 +107,11 @@ end
 TrainerSpells.RankNumber = rankNumber
 
 -----------------------------------------------------------------------------
--- Trainer API access (a C_Trainer namespace wins when the client has one)
+-- Trainer API (a C_Trainer namespace wins when the client has one)
 -----------------------------------------------------------------------------
 local function trainerFn(name)
-    local cTrainer = _G.C_Trainer
-    if type(cTrainer) == "table" and type(cTrainer[name]) == "function" then
-        return cTrainer[name]
-    end
+    local t = _G.C_Trainer
+    if type(t) == "table" and type(t[name]) == "function" then return t[name] end
     local fn = _G[name]
     if type(fn) == "function" then return fn end
     return nil
@@ -139,13 +131,11 @@ local function readServiceInfo(index)
     local ok, a, b, c, d = callTrainer("GetTrainerServiceInfo", index)
     if not ok then return nil end
     local info
-    if type(a) == "table" then
+    if type(a) == "table" and not Kit.IsSecret(a) then
         info = {
-            name = plain(a.name),
-            rank = plain(a.rank or a.subText or a.nameSubtext),
+            name = plain(a.name), rank = plain(a.rank or a.subText or a.nameSubtext),
             category = plain(a.category or a.serviceType or a.type),
-            expanded = plain(a.isExpanded or a.expanded),
-            spellID = plain(a.spellID),
+            expanded = plain(a.isExpanded or a.expanded), spellID = plain(a.spellID),
         }
     else
         info = { name = plain(a), rank = plain(b), category = plain(c), expanded = plain(d) }
@@ -161,26 +151,14 @@ local function readServiceInfo(index)
 end
 
 local function spellNameByID(spellID)
-    if C_Spell and type(C_Spell.GetSpellName) == "function" then
-        local ok, name = pcall(C_Spell.GetSpellName, spellID)
-        if ok then return plain(name) end
-    end
-    if type(GetSpellInfo) == "function" then
-        local ok, name = pcall(GetSpellInfo, spellID)
-        if ok then return plain(name) end
-    end
-    return nil
+    local name = ns.Ask(ns.Api("C_Spell", "GetSpellName"), spellID)
+    if type(name) == "string" then return name end
+    return ns.Ask(_G.GetSpellInfo, spellID)
 end
 
 local function spellSubtextByID(spellID)
-    if C_Spell and type(C_Spell.GetSpellSubtext) == "function" then
-        local ok, sub = pcall(C_Spell.GetSpellSubtext, spellID)
-        if ok then return plain(sub) end
-    end
-    if type(GetSpellSubtext) == "function" then
-        local ok, sub = pcall(GetSpellSubtext, spellID)
-        if ok then return plain(sub) end
-    end
+    local sub = ns.Ask(ns.Api("C_Spell", "GetSpellSubtext", "GetSpellSubtext"), spellID)
+    if type(sub) == "string" then return sub end
     return nil
 end
 
@@ -190,51 +168,47 @@ local function spellIDFromLink(link)
     return tonumber(link:match("|Hspell:(%d+)") or link:match("^spell:(%d+)"))
 end
 
--- The spell a service teaches, when any client call exposes it.
--- An ID is only kept when its spell name matches the service name.
+-- the spell a service teaches; an ID is kept only when its name is the service's
 local function resolveServiceSpellID(index, info)
     local candidates = {}
     if type(info.spellID) == "number" then candidates[#candidates + 1] = info.spellID end
     local okId, directID = callTrainer("GetTrainerServiceSpellID", index)
     if okId and type(plain(directID)) == "number" then candidates[#candidates + 1] = directID end
-    if C_TooltipInfo and type(C_TooltipInfo.GetTrainerService) == "function" then
-        local okTip, data = pcall(C_TooltipInfo.GetTrainerService, index)
-        if okTip and type(data) == "table" and not issecretvalue(data) then
-            local tipID = plain(data.id)
-            if type(tipID) == "number" then candidates[#candidates + 1] = tipID end
+    local tipInfo = ns.Api("C_TooltipInfo", "GetTrainerService")
+    if tipInfo then
+        local okTip, data = pcall(tipInfo, index)
+        if okTip and type(data) == "table" and not Kit.IsSecret(data) then
+            local id = plain(data.id)
+            if type(id) == "number" then candidates[#candidates + 1] = id end
         end
     end
     local okLink, link = callTrainer("GetTrainerServiceItemLink", index)
     if okLink then
-        local linkID = spellIDFromLink(link)
-        if linkID then candidates[#candidates + 1] = linkID end
+        local id = spellIDFromLink(link)
+        if id then candidates[#candidates + 1] = id end
     end
-    for _, spellID in ipairs(candidates) do
-        if spellID > 0 and spellNameByID(spellID) == info.name then
-            return spellID
-        end
+    for _, id in ipairs(candidates) do
+        if id > 0 and spellNameByID(id) == info.name then return id end
     end
     return nil
 end
 
 -----------------------------------------------------------------------------
--- Saved data (account-wide, per class file token)
+-- Saved data (account-wide, per class)
 -----------------------------------------------------------------------------
 function TrainerSpells.CharacterKey()
-    local name, realm = UnitName("player")
-    name = plain(name) or "?"
-    realm = plain(realm)
-    if type(realm) ~= "string" or realm == "" then
-        realm = (type(GetRealmName) == "function" and plain(GetRealmName())) or ""
-    end
-    return name .. "-" .. realm
+    local ok, name, realm = pcall(UnitName, "player")
+    name = ok and plain(name) or "?"
+    realm = ok and plain(realm) or nil
+    if type(realm) ~= "string" or realm == "" then realm = plain(ns.Ask(GetRealmName)) or "" end
+    return tostring(name) .. "-" .. tostring(realm)
 end
 
 function TrainerSpells.GetClassData(classToken)
-    local db = EzWoW_SpellControlDB
+    local db = ns.DB()
     if not db or type(db.trainerSpells) ~= "table" then return nil end
-    local myClass = select(2, UnitClass("player"))
-    classToken = classToken or ns.playerClass or myClass
+    local myClass = ns.PlayerClass()
+    classToken = classToken or myClass
     local data = classToken and db.trainerSpells[classToken]
     if type(data) == "table" and type(data.spells) == "table" and #data.spells > 0 then
         -- a list a weapon master or riding trainer stored before that was
@@ -261,37 +235,18 @@ local function classTabSpells()
         if type(name) == "string" and name ~= "" then names[name] = true end
         if type(spellID) == "number" then ids[spellID] = true end
     end
-    if C_SpellBook and type(C_SpellBook.GetNumSpellBookSkillLines) == "function"
-        and type(C_SpellBook.GetSpellBookSkillLineInfo) == "function"
-        and type(C_SpellBook.GetSpellBookItemInfo) == "function" then
+    local book = _G.C_SpellBook
+    if type(book) == "table" and type(book.GetNumSpellBookSkillLines) == "function"
+        and type(book.GetSpellBookSkillLineInfo) == "function" and type(book.GetSpellBookItemInfo) == "function" then
         local bank = (Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player) or 0
-        local okLines, numLines = pcall(C_SpellBook.GetNumSpellBookSkillLines)
+        local okLines, numLines = pcall(book.GetNumSpellBookSkillLines)
         numLines = (okLines and tonumber(plain(numLines))) or 0
         for lineIndex = 2, numLines do
-            local okLine, line = pcall(C_SpellBook.GetSpellBookSkillLineInfo, lineIndex)
+            local okLine, line = pcall(book.GetSpellBookSkillLineInfo, lineIndex)
             if okLine and type(line) == "table" and line.itemIndexOffset and line.numSpellBookItems then
                 for slot = line.itemIndexOffset + 1, line.itemIndexOffset + line.numSpellBookItems do
-                    local okInfo, info = pcall(C_SpellBook.GetSpellBookItemInfo, slot, bank)
+                    local okInfo, info = pcall(book.GetSpellBookItemInfo, slot, bank)
                     if okInfo and type(info) == "table" then add(info.name, info.spellID) end
-                end
-            end
-        end
-    elseif type(GetNumSpellTabs) == "function" and type(GetSpellTabInfo) == "function"
-        and type(GetSpellBookItemName) == "function" then
-        local bookType = BOOKTYPE_SPELL or "spell"
-        local okTabs, numTabs = pcall(GetNumSpellTabs)
-        numTabs = (okTabs and tonumber(numTabs)) or 0
-        for tab = 2, numTabs do
-            local okTab, _, _, offset, numSlots = pcall(GetSpellTabInfo, tab)
-            if okTab and offset and numSlots then
-                for slot = offset + 1, offset + numSlots do
-                    local spellID
-                    if type(GetSpellBookItemInfo) == "function" then
-                        local okItem, _, id = pcall(GetSpellBookItemInfo, slot, bookType)
-                        if okItem then spellID = id end
-                    end
-                    local okNm, name = pcall(GetSpellBookItemName, slot, bookType)
-                    add(okNm and name or nil, spellID)
                 end
             end
         end
@@ -331,17 +286,13 @@ function TrainerSpells.CleanEntries(data)
 end
 
 -----------------------------------------------------------------------------
--- Trainer capture
+-- Trainer list: read as the trainer window shows it. Its filters and
+-- headers are never changed by this addon: a partial view is added to the
+-- saved list, a full view (every service type shown, nothing folded)
+-- replaces it.
 -----------------------------------------------------------------------------
 local FILTER_TYPES = { "available", "unavailable", "used" }
 local trainerOpen = false
-local scanning = false
-local ignoreUpdatesUntil = 0
-local scanQueued = false
-
-local function now()
-    return (GetTime and GetTime()) or 0
-end
 
 function TrainerSpells.IsClassTrainer()
     local fn = trainerFn("IsTradeskillTrainer")
@@ -353,52 +304,40 @@ function TrainerSpells.IsClassTrainer()
     return true
 end
 
-local function readFilters()
-    local saved = {}
-    for _, filterType in ipairs(FILTER_TYPES) do
-        local ok, value = callTrainer("GetTrainerServiceTypeFilter", filterType)
-        if not ok then return nil end
-        value = plain(value)
-        saved[filterType] = (value and value ~= 0) and true or false
+local function fullView()
+    for _, t in ipairs(FILTER_TYPES) do
+        local ok, value = callTrainer("GetTrainerServiceTypeFilter", t)
+        value = ok and plain(value) or nil
+        if not value or value == 0 then return false end
     end
-    return saved
+    return true
 end
 
-local function setFilter(filterType, enabled)
-    local ok = callTrainer("SetTrainerServiceTypeFilter", filterType, enabled)
-    if not ok then
-        -- older clients take 1/0
-        callTrainer("SetTrainerServiceTypeFilter", filterType, enabled and 1 or 0)
-    end
-end
-
-local function collectServices()
+function TrainerSpells.CollectServices()
     local okNum, numServices = callTrainer("GetNumTrainerServices")
     numServices = (okNum and tonumber(plain(numServices))) or 0
-    local list, seen = {}, {}
-    local usedCount, realCount = 0, 0
+    local list, seen, folded = {}, {}, false
     local currentLine
     for index = 1, numServices do
         local info = readServiceInfo(index)
         if info and type(info.name) == "string" and info.name ~= "" then
             if info.category == "header" then
                 currentLine = info.name
+                if not info.expanded or info.expanded == 0 then folded = true end
             else
-                realCount = realCount + 1
                 local spellID = resolveServiceSpellID(index, info)
                 local rankText = info.rank
                 if not rankText and spellID then
                     local sub = spellSubtextByID(spellID)
                     if type(sub) == "string" and sub ~= "" then rankText = sub end
                 end
-                local key = spellID and ("#" .. spellID)
-                    or (info.name .. "\001" .. (rankText or "") .. "\001" .. tostring(info.category))
+                local key = spellID and ("#" .. spellID) or (info.name .. "\001" .. (rankText or ""))
                 if not seen[key] then
                     seen[key] = true
-                    local entry = { name = info.name, rank = rankText }
-                    local okLv, levelReq = callTrainer("GetTrainerServiceLevelReq", index)
-                    levelReq = okLv and tonumber(plain(levelReq)) or nil
-                    entry.level = (levelReq and levelReq > 0) and levelReq or 1
+                    local entry = { name = info.name, rank = rankText, spellID = spellID }
+                    local okLv, lv = callTrainer("GetTrainerServiceLevelReq", index)
+                    lv = okLv and tonumber(plain(lv)) or nil
+                    entry.level = (lv and lv > 0) and lv or 1
                     local okCost, cost = callTrainer("GetTrainerServiceCost", index)
                     entry.cost = okCost and tonumber(plain(cost)) or 0
                     local okIcon, icon = callTrainer("GetTrainerServiceIcon", index)
@@ -407,122 +346,77 @@ local function collectServices()
                     local okLine, skillLine = callTrainer("GetTrainerServiceSkillLine", index)
                     skillLine = okLine and plain(skillLine) or nil
                     entry.skillLine = (type(skillLine) == "string" and skillLine ~= "") and skillLine or currentLine
-                    entry.spellID = spellID
-                    if info.category == "used" then
-                        entry.used = true
-                        usedCount = usedCount + 1
-                    end
+                    if info.category == "used" then entry.used = true end
                     list[#list + 1] = entry
                 end
             end
         end
     end
-    return list, realCount, usedCount
+    return list, folded
 end
 
--- One synchronous pass: show every service type and expand every header,
--- read the list, then put the trainer window back exactly as it was.
+local function entryKey(e)
+    if e.spellID then return "#" .. e.spellID end
+    return tostring(e.name) .. "\001" .. tostring(e.rank or "")
+end
+
+-- the saved list with the new entries in (or replaced by a full view)
+function TrainerSpells.MergeList(old, list, replace)
+    if replace or type(old) ~= "table" then return list end
+    local out, index = {}, {}
+    for _, e in ipairs(old) do
+        -- (a spell the client no longer has goes: removed by a patch)
+        if type(e) == "table" and not (e.spellID and not ns.Book.Exists(e.spellID)) then
+            out[#out + 1] = e
+            index[entryKey(e)] = #out
+        end
+    end
+    for _, e in ipairs(list) do
+        local at = index[entryKey(e)]
+        if at then out[at] = e else out[#out + 1] = e end
+    end
+    return out
+end
+
 function TrainerSpells.ScanTrainer()
-    if scanning or not trainerOpen then return end
-    if not TrainerSpells.IsClassTrainer() then return end
+    if not trainerOpen or not TrainerSpells.IsClassTrainer() then return end
     if not trainerFn("GetNumTrainerServices") or not trainerFn("GetTrainerServiceInfo") then return end
-    local db = EzWoW_SpellControlDB
+    local db = ns.DB()
     if not db then return end
-
-    scanning = true
-    local savedFilters = readFilters()
-    local filtersChanged = false
-    if savedFilters then
-        for _, filterType in ipairs(FILTER_TYPES) do
-            if not savedFilters[filterType] then
-                setFilter(filterType, true)
-                filtersChanged = true
-            end
-        end
-    end
-
-    -- collapsed headers hide their services
-    local collapsedHeaders = {}
-    local anyCollapsed = false
-    local okNum, numServices = callTrainer("GetNumTrainerServices")
-    numServices = (okNum and tonumber(plain(numServices))) or 0
-    for index = 1, numServices do
-        local info = readServiceInfo(index)
-        if info and info.category == "header" and info.name and not info.expanded then
-            collapsedHeaders[info.name] = true
-            anyCollapsed = true
-        end
-    end
-    if anyCollapsed then
-        callTrainer("ExpandTrainerSkillLine", 0)
-    end
-
-    local okScan, list, realCount, usedCount = pcall(collectServices)
-
-    if anyCollapsed and trainerFn("CollapseTrainerSkillLine") then
-        local okAfter, numAfter = callTrainer("GetNumTrainerServices")
-        numAfter = (okAfter and tonumber(plain(numAfter))) or 0
-        -- from the bottom up so earlier indices stay valid
-        for index = numAfter, 1, -1 do
-            local info = readServiceInfo(index)
-            if info and info.category == "header" and info.name and collapsedHeaders[info.name] then
-                callTrainer("CollapseTrainerSkillLine", index)
-            end
-        end
-    end
-    if filtersChanged then
-        for _, filterType in ipairs(FILTER_TYPES) do
-            if not savedFilters[filterType] then
-                setFilter(filterType, false)
-            end
-        end
-    end
-    scanning = false
-    -- trainer updates caused by our own filter changes must not start another scan
-    ignoreUpdatesUntil = now() + 0.75
-
-    if not okScan or type(list) ~= "table" or (realCount or 0) < 1 or #list < 1 then return end
-
-    local classToken = select(2, UnitClass("player"))
-    if not classToken then return end
-    db.trainerSpells = (type(db.trainerSpells) == "table") and db.trainerSpells or {}
-
-    -- Only a class trainer's list is kept. Weapon masters and riding trainers
-    -- list skills the player may already have too (2026-11-18 they replaced a
-    -- druid's whole list), and a pet trainer lists none; none of them lists a
-    -- spell of the spellbook's class tabs.
+    local ok, list, folded = pcall(TrainerSpells.CollectServices)
+    if not ok or type(list) ~= "table" or #list < 1 then return end
+    -- Only a class trainer's list is kept: weapon masters and riding trainers
+    -- list skills the player may have too (2026-11-18 they replaced a druid's
+    -- whole list), and a pet trainer lists none of the spellbook's class tabs.
     if not TrainerSpells.LooksLikeClassList(list) then return end
-
-    db.trainerSpells[classToken] = {
-        scannedAt = time and time() or 0,
-        scannedBy = TrainerSpells.CharacterKey(),
-        spells = list,
+    local class = ns.PlayerClass()
+    if not class then return end
+    db.trainerSpells = type(db.trainerSpells) == "table" and db.trainerSpells or {}
+    local old = db.trainerSpells[class]
+    local merged = TrainerSpells.MergeList(type(old) == "table" and old.spells or nil, list, fullView() and not folded)
+    db.trainerSpells[class] = {
+        scannedAt = time and time() or 0, scannedBy = TrainerSpells.CharacterKey(), spells = merged,
+        classChecked = true, cleaned = true,
     }
     TrainerSpells.InvalidateKnown()
     if ns.RequestSpellsByLevelRefresh then ns:RequestSpellsByLevelRefresh() end
 end
 
 local function queueScan(delay)
-    if scanQueued then return end
-    scanQueued = true
-    local function run()
-        scanQueued = false
-        pcall(TrainerSpells.ScanTrainer)
-    end
     if C_Timer and C_Timer.After then
-        C_Timer.After(delay or 0.2, run)
+        C_Timer.After(delay or 0.2, function() Kit.SafeCall(TrainerSpells.ScanTrainer) end)
     else
-        run()
+        Kit.SafeCall(TrainerSpells.ScanTrainer)
     end
 end
 
 -----------------------------------------------------------------------------
--- Learned state (computed live for the current character)
+-- Learned state. The name index of the spellbook is built in the background
+-- (a few ms per frame) and the old one is used until the new one is done;
+-- nothing is built inside a tooltip.
 -----------------------------------------------------------------------------
 local knownIndex
-function TrainerSpells.InvalidateKnown()
-    knownIndex = nil
-end
+local JOB_KEY = "EzWoW-SpellControl.knownIndex"
 
 local function addKnown(index, name, subName, spellID)
     name = plain(name)
@@ -533,9 +427,7 @@ local function addKnown(index, name, subName, spellID)
         index[name] = rec
     end
     subName = plain(subName)
-    if (type(subName) ~= "string" or subName == "") and spellID then
-        subName = spellSubtextByID(spellID)
-    end
+    if (type(subName) ~= "string" or subName == "") and spellID then subName = spellSubtextByID(spellID) end
     if type(subName) == "string" and subName ~= "" then
         rec.ranks[subName] = true
         local num = rankNumber(subName)
@@ -545,88 +437,66 @@ end
 
 local function buildKnownIndex()
     local index = {}
-    if C_SpellBook and type(C_SpellBook.GetNumSpellBookSkillLines) == "function"
-        and type(C_SpellBook.GetSpellBookSkillLineInfo) == "function"
-        and type(C_SpellBook.GetSpellBookItemInfo) == "function" then
+    local book = _G.C_SpellBook
+    if type(book) == "table" and type(book.GetNumSpellBookSkillLines) == "function"
+        and type(book.GetSpellBookSkillLineInfo) == "function" and type(book.GetSpellBookItemInfo) == "function" then
         local bank = (Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player) or 0
         local itemTypes = Enum and Enum.SpellBookItemType
-        local okLines, numLines = pcall(C_SpellBook.GetNumSpellBookSkillLines)
+        local okLines, numLines = pcall(book.GetNumSpellBookSkillLines)
         numLines = (okLines and tonumber(plain(numLines))) or 0
         for lineIndex = 1, numLines do
-            local okLine, line = pcall(C_SpellBook.GetSpellBookSkillLineInfo, lineIndex)
+            local okLine, line = pcall(book.GetSpellBookSkillLineInfo, lineIndex)
             if okLine and type(line) == "table" and line.itemIndexOffset and line.numSpellBookItems then
                 for slot = line.itemIndexOffset + 1, line.itemIndexOffset + line.numSpellBookItems do
-                    local okInfo, info = pcall(C_SpellBook.GetSpellBookItemInfo, slot, bank)
+                    local okInfo, info = pcall(book.GetSpellBookItemInfo, slot, bank)
                     if okInfo and type(info) == "table" then
                         local isFuture = itemTypes and itemTypes.FutureSpell and info.itemType == itemTypes.FutureSpell
                         local isFlyout = itemTypes and itemTypes.Flyout and info.itemType == itemTypes.Flyout
                         if not isFuture and not isFlyout then
-                            local spellID = plain(info.spellID)
                             local name, subName = plain(info.name), plain(info.subName)
-                            if (not name or not subName) and type(C_SpellBook.GetSpellBookItemName) == "function" then
-                                local okNm, n1, n2 = pcall(C_SpellBook.GetSpellBookItemName, slot, bank)
+                            if (not name or not subName) and type(book.GetSpellBookItemName) == "function" then
+                                local okNm, n1, n2 = pcall(book.GetSpellBookItemName, slot, bank)
                                 if okNm then
                                     name = name or plain(n1)
                                     subName = subName or plain(n2)
                                 end
                             end
-                            addKnown(index, name, subName, spellID)
+                            addKnown(index, name, subName, plain(info.spellID))
                         end
                     end
-                end
-            end
-        end
-    elseif type(GetNumSpellTabs) == "function" and type(GetSpellTabInfo) == "function" and type(GetSpellBookItemName) == "function" then
-        local bookType = BOOKTYPE_SPELL or "spell"
-        local okTabs, numTabs = pcall(GetNumSpellTabs)
-        numTabs = (okTabs and tonumber(numTabs)) or 0
-        for tab = 1, numTabs do
-            local okTab, _, _, offset, numSlots = pcall(GetSpellTabInfo, tab)
-            if okTab and offset and numSlots then
-                for slot = offset + 1, offset + numSlots do
-                    local skillType, spellID
-                    if type(GetSpellBookItemInfo) == "function" then
-                        local okItem, t, id = pcall(GetSpellBookItemInfo, slot, bookType)
-                        if okItem then skillType, spellID = t, plain(id) end
-                    end
-                    if skillType ~= "FUTURESPELL" and skillType ~= "FLYOUT" then
-                        local okNm, name, subName = pcall(GetSpellBookItemName, slot, bookType)
-                        if okNm then addKnown(index, name, subName, spellID) end
-                    end
+                    Kit.Pause()
                 end
             end
         end
     end
     return index
 end
+TrainerSpells.BuildKnownIndex = buildKnownIndex
+
+function TrainerSpells.InvalidateKnown()
+    Kit.CancelJob(JOB_KEY)
+    Kit.Job(JOB_KEY, function()
+        local index = buildKnownIndex()
+        knownIndex = index
+        if ns.RequestSpellsByLevelRefresh then ns:RequestSpellsByLevelRefresh() end
+    end, { budget = 3, combatBudget = 1 })
+end
 
 local function getKnownIndex()
-    if not knownIndex then knownIndex = buildKnownIndex() end
-    return knownIndex
+    return knownIndex or {}
 end
 
 local function isSpellKnownByID(spellID)
     if type(spellID) ~= "number" then return false end
-    if C_SpellBook and type(C_SpellBook.IsSpellKnown) == "function" then
-        local ok, known = pcall(C_SpellBook.IsSpellKnown, spellID)
-        if ok and plain(known) == true then return true end
-    end
-    if type(IsPlayerSpell) == "function" then
-        local ok, known = pcall(IsPlayerSpell, spellID)
-        if ok and plain(known) == true then return true end
-    end
-    if type(IsSpellKnown) == "function" then
-        local ok, known = pcall(IsSpellKnown, spellID)
-        if ok and plain(known) == true then return true end
-    end
-    return false
+    if Kit.Bool(ns.Ask(ns.Api("C_SpellBook", "IsSpellKnown"), spellID)) then return true end
+    if Kit.Bool(ns.Ask(_G.IsPlayerSpell, spellID)) then return true end
+    return Kit.Bool(ns.Ask(_G.IsSpellKnown, spellID)) == true
 end
 
 function TrainerSpells.IsEntryLearned(entry, data)
     if type(entry) ~= "table" then return false end
     if entry.spellID then
-        -- the exact rank is known: the spell name alone (a lower rank in the
-        -- spellbook) must not count
+        -- the exact rank is known: the name alone (a lower rank) must not count
         if isSpellKnownByID(entry.spellID) then return true end
         return (entry.used and data and data.scannedBy == TrainerSpells.CharacterKey()) and true or false
     end
@@ -639,33 +509,22 @@ function TrainerSpells.IsEntryLearned(entry, data)
         if rec.maxRank >= num then return true end
         if rec.maxRank == 0 and num <= 1 then return true end
     end
-    if entry.used and data and data.scannedBy == TrainerSpells.CharacterKey() then
-        return true
-    end
+    if entry.used and data and data.scannedBy == TrainerSpells.CharacterKey() then return true end
     return false
 end
 
 -----------------------------------------------------------------------------
--- View model shared by the window and the spellbook panel
+-- View model (window and spellbook panel)
 -----------------------------------------------------------------------------
 function TrainerSpells.GetPlayerLevel()
-    local level = tonumber(plain(UnitLevel("player"))) or 1
-    if TrainerSpells.levelOverride and TrainerSpells.levelOverride > level then
-        level = TrainerSpells.levelOverride
-    end
+    local level = tonumber(plain(ns.Ask(UnitLevel, "player"))) or 1
+    if TrainerSpells.levelOverride and TrainerSpells.levelOverride > level then level = TrainerSpells.levelOverride end
     return level
 end
 
 function TrainerSpells.GetMaxLevel()
-    local maxLevel
-    if type(GetMaxLevelForPlayerExpansion) == "function" then
-        local ok, v = pcall(GetMaxLevelForPlayerExpansion)
-        maxLevel = ok and tonumber(plain(v)) or nil
-    end
-    if not maxLevel and type(GetMaxPlayerLevel) == "function" then
-        local ok, v = pcall(GetMaxPlayerLevel)
-        maxLevel = ok and tonumber(plain(v)) or nil
-    end
+    local maxLevel = tonumber(ns.Ask(_G.GetMaxLevelForPlayerExpansion))
+    if not maxLevel then maxLevel = tonumber(ns.Ask(_G.GetMaxPlayerLevel)) end
     if not maxLevel or maxLevel < 1 then maxLevel = 60 end
     return maxLevel
 end
@@ -674,12 +533,8 @@ end
 local function levelLearned(entry)
     local level = tonumber(entry.level) or 1
     if level > 1 or not entry.spellID then return level end
-    local fn = (C_Spell and C_Spell.GetSpellLevelLearned) or _G.GetSpellLevelLearned
-    if type(fn) == "function" then
-        local ok, v = pcall(fn, entry.spellID)
-        v = ok and tonumber(plain(v)) or nil
-        if v and v > 1 then return v end
-    end
+    local v = tonumber(ns.Ask(ns.Api("C_Spell", "GetSpellLevelLearned", "GetSpellLevelLearned"), entry.spellID))
+    if v and v > 1 then return v end
     return level
 end
 
@@ -689,8 +544,6 @@ local function sortRows(a, b)
     return (rankNumber(a.rank) or 0) < (rankNumber(b.rank) or 0)
 end
 
--- Every spell from the trainer (learned ones dimmed) up to the level cap,
--- sorted by required level.
 function TrainerSpells.BuildView()
     local view = { rows = {}, availableCount = 0, availableCost = 0 }
     local data = TrainerSpells.GetClassData()
@@ -706,14 +559,8 @@ function TrainerSpells.BuildView()
             local availableNow = (not learned) and level <= view.playerLevel
             if level <= view.maxLevel then
                 view.rows[#view.rows + 1] = {
-                    name = entry.name,
-                    rank = entry.rank,
-                    level = level,
-                    cost = tonumber(entry.cost) or 0,
-                    icon = entry.icon,
-                    spellID = entry.spellID,
-                    learned = learned,
-                    availableNow = availableNow,
+                    name = entry.name, rank = entry.rank, level = level, cost = tonumber(entry.cost) or 0,
+                    icon = entry.icon, spellID = entry.spellID, learned = learned, availableNow = availableNow,
                 }
             end
             if availableNow then
@@ -731,8 +578,7 @@ function TrainerSpells.CountLearnable(atLevel)
     if not data then return 0 end
     local count = 0
     for _, entry in ipairs(data.spells) do
-        if type(entry) == "table" and (tonumber(entry.level) or 1) <= atLevel
-            and not TrainerSpells.IsEntryLearned(entry, data) then
+        if type(entry) == "table" and (tonumber(entry.level) or 1) <= atLevel and not TrainerSpells.IsEntryLearned(entry, data) then
             count = count + 1
         end
     end
@@ -740,43 +586,24 @@ function TrainerSpells.CountLearnable(atLevel)
 end
 
 -----------------------------------------------------------------------------
--- Chat lines are held back until combat ends
+-- Level-up notice (held until combat ends)
 -----------------------------------------------------------------------------
-local pendingChatLines = {}
-local function printLine(msg)
-    if inCombat() then
-        pendingChatLines[#pendingChatLines + 1] = msg
-        return
-    end
-    if DEFAULT_CHAT_FRAME then DEFAULT_CHAT_FRAME:AddMessage(CHAT_PREFIX .. msg) end
-end
-
-local function flushChatLines()
-    if #pendingChatLines == 0 or inCombat() then return end
-    for _, msg in ipairs(pendingChatLines) do
-        if DEFAULT_CHAT_FRAME then DEFAULT_CHAT_FRAME:AddMessage(CHAT_PREFIX .. msg) end
-    end
-    wipe(pendingChatLines)
-end
-
 local function announceLevelUp(newLevel)
-    local db = EzWoW_SpellControlDB
-    if not db or db.levelUpSpellNotice == false then return end
+    if ns.Setting("levelUpSpellNotice") == false then return end
     newLevel = tonumber(newLevel) or TrainerSpells.GetPlayerLevel()
-    TrainerSpells.InvalidateKnown()
     local count = TrainerSpells.CountLearnable(newLevel)
     if count > 0 then
-        printLine(string.format(ns:L("SBL_LEVELUP_MSG"), count))
+        Kit.AfterCombat(nil, function() ns.Print(string.format(ns:L("SBL_LEVELUP_MSG"), count)) end)
     end
 end
 
 -----------------------------------------------------------------------------
--- Spell tooltip: next unlearned rank / level it can be learned at
+-- Spell tooltip: the next unlearned rank / the level it can be learned at
 -----------------------------------------------------------------------------
 local TRACKED_TOOLTIPS = { "GameTooltip", "ItemRefTooltip", "EmbeddedItemTooltip" }
 
--- Post-calls also run for hidden scanning tooltips of other addons; only
--- decorate the game's own tooltips or a tooltip that is really on screen.
+-- Post-calls also run for hidden scanning tooltips of other addons; only the
+-- game's own tooltips or a tooltip that is really on screen are decorated.
 local function isDecoratableTooltip(tip)
     if type(tip) ~= "table" then return false end
     if tip.IsForbidden and tip:IsForbidden() then return false end
@@ -824,8 +651,11 @@ local function tagTooltip(tip)
     taggedTooltips[tip] = true
     tip:AddDoubleLine(" ", ns:L("ADDON_TITLE"), 0, 0, 0, 0.5, 0.5, 0.5)
 end
+TrainerSpells.TagTooltip = tagTooltip
 
-local function decorateSpellTooltip(tip, spellID)
+-- show: the game shows the tooltip itself after its post-calls; only the old
+-- script hook needs a Show to resize
+local function decorateSpellTooltip(tip, spellID, show)
     if not ezTipsOn() then return end
     spellID = plain(spellID)
     if type(spellID) ~= "number" or not isDecoratableTooltip(tip) then return end
@@ -834,31 +664,28 @@ local function decorateSpellTooltip(tip, spellID)
     local name = spellNameByID(spellID)
     if type(name) ~= "string" then return end
     local hoveredRank = rankNumber(spellSubtextByID(spellID))
-
     local sameName = {}
     for _, entry in ipairs(data.spells) do
         if type(entry) == "table" and entry.name == name then sameName[#sameName + 1] = entry end
     end
     if #sameName == 0 then return end
-
-    local hoveredKnown = isSpellKnownByID(spellID)
-    if not hoveredKnown then
+    local added = false
+    if not isSpellKnownByID(spellID) then
         for _, entry in ipairs(sameName) do
-            local matches = (entry.spellID == spellID)
-                or (hoveredRank and rankNumber(entry.rank) == hoveredRank)
+            local matches = (entry.spellID == spellID) or (hoveredRank and rankNumber(entry.rank) == hoveredRank)
                 or (not hoveredRank and not entry.rank)
             if matches then
                 if not TrainerSpells.IsEntryLearned(entry, data) then
                     tip:AddLine(string.format(ns:L("SBL_TIP_LEARN_AT"), tonumber(entry.level) or 1), 0.361, 0.878, 0.722)
                     tagTooltip(tip)
-                    if tip.Show then tip:Show() end
+                    added = true
                 end
+                if added and show and tip.Show then tip:Show() end
                 return
             end
         end
     end
-
-    -- lowest rank above the hovered one that this character has not learned
+    -- the lowest rank above the hovered one this character has not learned
     local best
     for _, entry in ipairs(sameName) do
         local num = rankNumber(entry.rank)
@@ -869,18 +696,20 @@ local function decorateSpellTooltip(tip, spellID)
     if best then
         tip:AddLine(string.format(ns:L("SBL_TIP_NEXT"), best.num, best.level), 0.361, 0.878, 0.722)
         tagTooltip(tip)
-        if tip.Show then tip:Show() end
+        if show and tip.Show then tip:Show() end
     end
 end
+TrainerSpells.Decorate = decorateSpellTooltip
 
 local tooltipHooked = false
 local function hookSpellTooltips()
     if tooltipHooked then return end
-    if TooltipDataProcessor and type(TooltipDataProcessor.AddTooltipPostCall) == "function"
+    local tdp = _G.TooltipDataProcessor
+    if type(tdp) == "table" and type(tdp.AddTooltipPostCall) == "function"
         and Enum and Enum.TooltipDataType and Enum.TooltipDataType.Spell then
-        local ok = pcall(TooltipDataProcessor.AddTooltipPostCall, Enum.TooltipDataType.Spell, function(tip, tipData)
-            if type(tipData) ~= "table" or issecretvalue(tipData) then return end
-            pcall(decorateSpellTooltip, tip, tipData.id)
+        local ok = pcall(tdp.AddTooltipPostCall, Enum.TooltipDataType.Spell, function(tip, tipData)
+            if type(tipData) ~= "table" or Kit.IsSecret(tipData) then return end
+            pcall(decorateSpellTooltip, tip, tipData.id, false)
         end)
         tooltipHooked = ok
     end
@@ -888,7 +717,7 @@ local function hookSpellTooltips()
         GameTooltip:HookScript("OnTooltipSetSpell", function(tip)
             if type(tip.GetSpell) ~= "function" then return end
             local okSpell, _, spellID = pcall(tip.GetSpell, tip)
-            if okSpell then pcall(decorateSpellTooltip, tip, spellID) end
+            if okSpell then pcall(decorateSpellTooltip, tip, spellID, true) end
         end)
         tooltipHooked = true
     end
@@ -897,43 +726,35 @@ end
 -----------------------------------------------------------------------------
 -- Events
 -----------------------------------------------------------------------------
-local eventFrame = CreateFrame("Frame")
-for _, eventName in ipairs({
-    "PLAYER_LOGIN", "TRAINER_SHOW", "TRAINER_UPDATE", "TRAINER_CLOSED",
-    "SPELLS_CHANGED", "LEARNED_SPELL_IN_SKILL_LINE", "LEARNED_SPELL_IN_TAB",
-    "PLAYER_LEVEL_UP", "PLAYER_REGEN_ENABLED",
-}) do
-    pcall(eventFrame.RegisterEvent, eventFrame, eventName)
-end
+local OWNER = {}
+local function on(event, fn) Kit.On(OWNER, event, function(_, _, ...) fn(...) end) end
 
-eventFrame:SetScript("OnEvent", function(_, event, arg1)
-    if event == "PLAYER_LOGIN" then
-        hookSpellTooltips()
-    elseif event == "TRAINER_SHOW" then
-        trainerOpen = true
-        queueScan(0.1)
-    elseif event == "TRAINER_UPDATE" then
-        if scanning or not trainerOpen or now() < ignoreUpdatesUntil then return end
-        queueScan(0.3)
-    elseif event == "TRAINER_CLOSED" then
-        trainerOpen = false
-    elseif event == "SPELLS_CHANGED" or event == "LEARNED_SPELL_IN_SKILL_LINE" or event == "LEARNED_SPELL_IN_TAB" then
-        TrainerSpells.InvalidateKnown()
-        if ns.RequestSpellsByLevelRefresh then ns:RequestSpellsByLevelRefresh() end
-    elseif event == "PLAYER_LEVEL_UP" then
-        local newLevel = tonumber(plain(arg1))
-        TrainerSpells.levelOverride = newLevel
-        if C_Timer and C_Timer.After then
-            C_Timer.After(0.5, function() announceLevelUp(newLevel) end)
-        else
-            announceLevelUp(newLevel)
-        end
-        if ns.RequestSpellsByLevelRefresh then ns:RequestSpellsByLevelRefresh() end
-    elseif event == "PLAYER_REGEN_ENABLED" then
-        flushChatLines()
+on("PLAYER_LOGIN", function()
+    hookSpellTooltips()
+    TrainerSpells.InvalidateKnown()
+end)
+on("TRAINER_SHOW", function()
+    trainerOpen = true
+    queueScan(0.1)
+end)
+on("TRAINER_UPDATE", function()
+    if trainerOpen then queueScan(0.3) end
+end)
+on("TRAINER_CLOSED", function() trainerOpen = false end)
+for _, event in ipairs({ "SPELLS_CHANGED", "LEARNED_SPELL_IN_SKILL_LINE", "LEARNED_SPELL_IN_TAB" }) do
+    on(event, function()
+        Kit.Defer("EzWoW-SpellControl.known", TrainerSpells.InvalidateKnown)
+    end)
+end
+on("PLAYER_LEVEL_UP", function(level)
+    local newLevel = tonumber(plain(level))
+    TrainerSpells.levelOverride = newLevel
+    if C_Timer and C_Timer.After then
+        C_Timer.After(0.5, function() announceLevelUp(newLevel) end)
+    else
+        announceLevelUp(newLevel)
     end
+    if ns.RequestSpellsByLevelRefresh then ns:RequestSpellsByLevelRefresh() end
 end)
 
-if IsLoggedIn and IsLoggedIn() then
-    hookSpellTooltips()
-end
+if Kit.Bool(ns.Ask(IsLoggedIn)) then hookSpellTooltips() end

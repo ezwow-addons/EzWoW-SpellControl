@@ -9,6 +9,7 @@ local SpellsByLevelUI = ns.SpellsByLevelUI or {}
 ns.SpellsByLevelUI = SpellsByLevelUI
 
 local ACCENT_R, ACCENT_G, ACCENT_B = ns.ACCENT_R or 0.361, ns.ACCENT_G or 0.878, ns.ACCENT_B or 0.722
+local Kit = ns.Kit
 local ICON_PATH = ns.ICON_PATH
 local BACKDROP_TEMPLATE = BackdropTemplateMixin and "BackdropTemplate" or nil
 local CHECK_TEXTURE = "Interface\\RaidFrame\\ReadyCheck-Ready"
@@ -538,6 +539,7 @@ function ns:UpdateSpellbookPanel()
     panel:ClearAllPoints()
     panel:SetPoint("TOPLEFT", outer, "TOPRIGHT", 4, -2)
     local okStrata, strata = pcall(outer.GetFrameStrata, outer)
+    if Kit.IsSecret(strata) then strata = nil end
     panel:SetFrameStrata((okStrata and type(strata) == "string") and strata or "HIGH")
 
     local collapsed = EzWoW_SpellControlDB and EzWoW_SpellControlDB.spellbookDockCollapsed
@@ -552,7 +554,7 @@ function ns:UpdateSpellbookPanel()
         return
     end
     local okHeight, bookHeight = pcall(outer.GetHeight, outer)
-    bookHeight = (okHeight and tonumber(bookHeight)) or 420
+    bookHeight = (okHeight and Kit.Num(bookHeight)) or 420
     panel:SetSize(280, math.max(240, math.min(bookHeight - 4, 620)))
     if not (panel:IsShown() and panel.list.scroll:IsShown()) then panel.list.wantScroll = true end
     panel.title:Show()
@@ -576,13 +578,10 @@ local function hookSpellbook()
     ns:UpdateSpellbookPanel()
 end
 
-local loaderFrame = CreateFrame("Frame")
-pcall(loaderFrame.RegisterEvent, loaderFrame, "ADDON_LOADED")
-pcall(loaderFrame.RegisterEvent, loaderFrame, "PLAYER_LOGIN")
-loaderFrame:SetScript("OnEvent", function(_, event, addonName)
-    if event == "PLAYER_LOGIN" or SPELLBOOK_ADDONS[addonName] then
-        hookSpellbook()
-    end
+local LOADER = {}
+ns.Kit.On(LOADER, "PLAYER_LOGIN", function() hookSpellbook() end)
+ns.Kit.On(LOADER, "ADDON_LOADED", function(_, _, addonName)
+    if SPELLBOOK_ADDONS[addonName] then hookSpellbook() end
 end)
 
 -----------------------------------------------------------------------------

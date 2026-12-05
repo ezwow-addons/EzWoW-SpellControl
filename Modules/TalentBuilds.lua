@@ -4,6 +4,7 @@
 --                            window; spends free points along a build
 --===========================================================================
 local ADDON_NAME, ns = ...
+local Kit = ns.Kit
 
 local TEXT = {
     koKR = {
@@ -187,12 +188,44 @@ local function remainingPoints(configID)
     return most
 end
 
-local function commit(configID)
-    local fn = (C_ClassTalents and C_ClassTalents.CommitConfig) or (C_Traits and C_Traits.CommitConfig)
-    if not fn then return false end
-    local ok, result = pcall(fn, configID)
-    return ok and result ~= false
+-- the saved loadout the commit goes to (never the active config ID: the save
+-- half of such a commit fails while the points stay placed); nil = none
+local function savedConfigID()
+    local ct = _G.C_ClassTalents
+    if type(ct) ~= "table" or type(ct.GetLastSelectedSavedConfigID) ~= "function" then return nil end
+    local specID
+    local util = _G.PlayerUtil
+    if type(util) == "table" and type(util.GetCurrentSpecID) == "function" then
+        local ok, id = pcall(util.GetCurrentSpecID)
+        specID = ok and Kit.Num(id) or nil
+    end
+    if not specID and type(GetSpecialization) == "function" and type(GetSpecializationInfo) == "function" then
+        local okI, index = pcall(GetSpecialization)
+        index = okI and Kit.Num(index) or nil
+        if index then
+            local okS, id = pcall(GetSpecializationInfo, index)
+            specID = okS and Kit.Num(id) or nil
+        end
+    end
+    if not specID then return nil end
+    local ok, saved = pcall(ct.GetLastSelectedSavedConfigID, specID)
+    return ok and Kit.Num(saved) or nil
 end
+
+local function commit(configID)
+    local ct = _G.C_ClassTalents
+    if type(ct) == "table" and type(ct.CommitConfig) == "function" then
+        local ok, result = pcall(ct.CommitConfig, savedConfigID())
+        return ok and result ~= false
+    end
+    local traits = _G.C_Traits
+    if type(traits) == "table" and type(traits.CommitConfig) == "function" then
+        local ok, result = pcall(traits.CommitConfig, configID)
+        return ok and result ~= false
+    end
+    return false
+end
+ns.TalentSavedConfigID = savedConfigID
 
 local function rollback(configID)
     if C_Traits and C_Traits.RollbackConfig then pcall(C_Traits.RollbackConfig, configID) end
@@ -203,13 +236,11 @@ end
 -----------------------------------------------------------------------------
 local pending   -- { configID, label, count }
 
-local POPUP = "EZWOW_SPELLCONTROL_TALENT_APPLY"
-
 local function acceptPending()
     local p = pending
     pending = nil
     if not p then return end
-    if InCombatLockdown and InCombatLockdown() then
+    if Kit.InCombat() then
         rollback(p.configID)
         say(T("combat"))
         return
@@ -230,36 +261,22 @@ local function cancelPending()
     end
 end
 
+-- the question goes to the EzWoW question window (Libs/EzWoWGamePad: Confirm), never the
+-- game's popup: a popup opened by addon code breaks the gamepad navigation
 local function showConfirm(label, count)
-    -- with the gamepad UI on, the game's popup opened from addon code breaks the game's
-    -- gamepad navigation: the EzWoW question window then (Libs/EzWoWGamePad: Confirm)
     local pad = ns.GamePad
-    if pad and pad.Confirm and pad.IsActive and pad.IsActive() then
-        local ok, text = pcall(string.format, T("confirm"), label or "", count or 0)
-        pad.Confirm((ok and text or "") .. "\n\n|cff8c8c8cEzWoW - Spell Control|r", acceptPending, cancelPending, T("apply"), T("cancel"))
-        return
-    end
-    if not StaticPopupDialogs or not StaticPopup_Show then
+    if not (pad and pad.Confirm) then
+        cancelPending()
         say(T("failed"))
         return
     end
-    StaticPopupDialogs[POPUP] = {
-        text = T("confirm") .. "\n\n|cff8c8c8cEzWoW - Spell Control|r",
-        button1 = T("apply"),
-        button2 = T("cancel"),
-        OnAccept = acceptPending,
-        OnCancel = function(_, _, reason)
-            -- reuse: ApplyTalentBuild already rolled back the old build and staged a new one
-            if reason == "override" then return end
-            cancelPending()
-        end,
-        timeout = 0,
-        noCancelOnReuse = true,
-        whileDead = true,
-        hideOnEscape = true,
-        preferredIndex = 3,
-    }
-    StaticPopup_Show(POPUP, label, count)
+    local ok, text = pcall(string.format, T("confirm"), label or "", count or 0)
+    -- a question still open from an earlier pick only answers for itself
+    local asked = pending
+    pad.Confirm((ok and text or "") .. "\n\n|cff8c8c8cEzWoW - Spell Control|r",
+        function() if pending == asked then acceptPending() end end,
+        function() if pending == asked then cancelPending() end end,
+        T("apply"), T("cancel"))
 end
 
 -- whether the game takes the next rank of this talent now (a closed tier or arrow says no)
@@ -335,7 +352,7 @@ local function charKey()
 end
 
 function ns:ApplyTalentBuild(build)
-    if InCombatLockdown and InCombatLockdown() then say(T("combat")) return end
+    if Kit.InCombat() then say(T("combat")) return end
     if not (C_Traits and C_Traits.PurchaseRank and C_Traits.GetNodeInfo) then say(T("noApi")) return end
     local configID = activeConfigID()
     if not configID then say(T("noConfig")) return end
@@ -351,8 +368,6 @@ function ns:ApplyTalentBuild(build)
     end
 
     if bought == 0 then
-        -- a popup left from an earlier pick would still offer its points (rolled back above)
-        if StaticPopup_Hide then pcall(StaticPopup_Hide, POPUP) end
         if not (left > 0 and stuck) then say(T("nothing")) end
         local extra = offBuildCount(currentRanks(configID), finalRanksOf(build))
         if extra > 0 then say(T("offBuild"):format(extra)) end
@@ -443,60 +458,36 @@ end
 -- Button on the talent window
 -----------------------------------------------------------------------------
 -- whichever of these is open gets the button
-local FRAME_NAMES = {
-    "PlayerSpellsFrame", "PlayerTalentFrame", "ClassTalentFrame", "TalentFrame",
-}
+local FRAME_NAMES = { "PlayerSpellsFrame", "PlayerTalentFrame", "ClassTalentFrame", "TalentFrame" }
+local TALENT_ADDONS = { Blizzard_PlayerSpells = true, Blizzard_TalentUI = true, Blizzard_ClassTalentUI = true }
 local button
+local foundName
+local hooked = setmetatable({}, { __mode = "k" })
 
 local function bigEnough(f)
-    local w, h = f:GetWidth(), f:GetHeight()
-    return type(w) == "number" and type(h) == "number" and w > 500 and h > 300
+    local okW, w = pcall(f.GetWidth, f)
+    local okH, h = pcall(f.GetHeight, f)
+    w, h = okW and Kit.Num(w) or nil, okH and Kit.Num(h) or nil
+    return w ~= nil and h ~= nil and w > 500 and h > 300
 end
 
--- a known talent window, or else any large open window named like one
-local foundName, learnedName
-local function shownHost(scan)
+-- the open talent window (known names only; no walk over every frame)
+local function shownHost()
     for _, name in ipairs(FRAME_NAMES) do
         local f = _G[name]
         if type(f) == "table" and f.IsShown and f:IsShown() and bigEnough(f) then
             foundName = name
-            learnedName = learnedName or name   -- known window: the full scan is never needed again
             return f
         end
     end
-    -- the full scan runs only on a panel-open signal, and only until the window's name is known
-    if not scan or learnedName or type(EnumerateFrames) ~= "function" then return nil end
-    local f = EnumerateFrames()
-    local best, bestArea
-    -- some frames are off limits to addons: every call on them goes through pcall
-    local function probe(frame)
-        local name = frame:GetName()
-        if type(name) ~= "string" or not name:find("Talent") or name:find("Inspect") or name:find("%.") then
-            return nil
-        end
-        if not frame:IsVisible() or not bigEnough(frame) then return nil end
-        return name, frame:GetWidth() * frame:GetHeight()
-    end
-    while f do
-        local ok, name, area = pcall(probe, f)
-        if ok and name and (not bestArea or area > bestArea) then
-            best, bestArea, foundName = f, area, name
-        end
-        local nok, nextFrame = pcall(EnumerateFrames, f)
-        f = nok and nextFrame or nil
-    end
-    if best and foundName then
-        learnedName = foundName
-        table.insert(FRAME_NAMES, 1, foundName)
-    end
-    return best
+    return nil
 end
 
-local function createButton(host)
+local function createButton()
     -- made without a parent and put in afterwards: a frame made inside the open talent
     -- window breaks the game's gamepad navigation (Libs/EzWoWGamePad: MakeFrame)
     local make = (ns.GamePad and ns.GamePad.MakeFrame) or CreateFrame
-    button = make("Button", nil, host, "UIPanelButtonTemplate")
+    button = make("Button", nil, nil, "UIPanelButtonTemplate")
     button:SetSize(96, 22)
     button:SetText(T("button"))
     button:SetScript("OnClick", function(self) openMenu(self) end)
@@ -515,18 +506,19 @@ local function createButton(host)
         end
     end)
     button:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    button:Hide()
 end
 
--- put the button on the open talent window (left of its search box)
-local function attach(scan)
-    local host = shownHost(scan)
+-- put the button on the open talent window (left of its search box), out of combat
+local function attach()
+    if Kit.InCombat() then return end
+    local host = shownHost()
     if not host then return end
-    if not button then createButton(host) end
-    if button.host == host then return end
-    if InCombatLockdown and InCombatLockdown() then return end
+    if not button then createButton() end
+    if button.host == host and button:IsShown() then return end
     button.host = host
-    -- next to the talent search box when there is one (drawn on the same
-    -- layer, so the tree art does not cover the button)
+    -- next to the talent search box when there is one (same layer, so the tree art
+    -- does not cover the button)
     local talents = host.TalentsFrame or host
     local search = talents.SearchBox
     local parent = (search and search:GetParent()) or talents
@@ -542,27 +534,31 @@ local function attach(scan)
     button:Show()
 end
 
-local function attachScan() attach(true) end
-local function deferScan()
-    if C_Timer and C_Timer.After then C_Timer.After(0, attachScan) else attachScan() end
+local function deferAttach()
+    Kit.Defer("EzWoW-SpellControl.talentButton", attach)
 end
-if type(hooksecurefunc) == "function" then
-    if type(_G.ToggleTalentFrame) == "function" then
-        pcall(hooksecurefunc, "ToggleTalentFrame", deferScan)
-    end
-    -- the window can also open without ToggleTalentFrame (key binding, micro button)
-    if type(_G.ShowUIPanel) == "function" then
-        pcall(hooksecurefunc, "ShowUIPanel", function()
-            if learnedName then return end
-            deferScan()
-        end)
+
+-- the talent windows load on demand: hooked when their addon is loaded
+local function hookWindows()
+    for _, name in ipairs(FRAME_NAMES) do
+        local f = _G[name]
+        if type(f) == "table" and f.HookScript and not hooked[f] then
+            hooked[f] = true
+            pcall(f.HookScript, f, "OnShow", deferAttach)
+        end
     end
 end
-if C_Timer and C_Timer.NewTicker then
-    C_Timer.NewTicker(1, function()
-        if button and button.host and button.host:IsShown() then return end
-        attach(false)   -- known names only, never the full frame walk
-    end)
+
+local OWNER = {}
+Kit.On(OWNER, "ADDON_LOADED", function(_, _, name)
+    if TALENT_ADDONS[name] then
+        hookWindows()
+        deferAttach()
+    end
+end)
+Kit.On(OWNER, "PLAYER_LOGIN", function() hookWindows() end)
+if type(hooksecurefunc) == "function" and type(_G.ToggleTalentFrame) == "function" then
+    pcall(hooksecurefunc, "ToggleTalentFrame", deferAttach)
 end
 
 ns.OpenTalentBuildMenu = function() openMenu(button or UIParent) end
@@ -572,7 +568,7 @@ SLASH_EZWOWTALENTBUILD1 = "/eztalent"
 SLASH_EZWOWTALENTBUILD2 = "/추천특성"
 SlashCmdList.EZWOWTALENTBUILD = function(msg)
     if msg == "where" then
-        local host = shownHost(true)
+        local host = shownHost()
         say("talent window: " .. tostring(host and foundName or "none")
             .. ", button: " .. tostring(button and button:IsVisible() and "shown" or "hidden"))
         return
