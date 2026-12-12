@@ -28,6 +28,7 @@
 ## SavedVariables: EzWoW_SpellControlDB, EzWoW_SharedData, EzWoW_ShareStore_SpellControl
 
 Libs\EzWoWGamePad\GamePad.lua
+Libs\EzWoWSkin\Skin.lua
 Libs\EzWoWShare\Share.lua
 Libs\EzWoWKit\Kit.lua
 Core\Locales.lua

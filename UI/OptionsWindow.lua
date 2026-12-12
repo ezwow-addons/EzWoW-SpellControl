@@ -37,6 +37,7 @@ function ns:ShowDonatePopup()
         ns.UIKit:ApplyBackdrop(copyBox)
         copyBox:SetBackdropColor(0.071, 0.094, 0.122, 0.98)
         copyBox:SetBackdropBorderColor(ACCENT_R, ACCENT_G, ACCENT_B, 1)
+        if ns.Skin then ns.Skin.Window(copyBox) end
 
         local formatLocalizedLabel = copyBox:CreateFontString(nil, "OVERLAY", "GameFontNormal")
         formatLocalizedLabel:SetPoint("TOP", 0, -14)
@@ -50,6 +51,7 @@ function ns:ShowDonatePopup()
         ns.UIKit:ApplyBackdrop(edit)
         edit:SetBackdropColor(0.047, 0.067, 0.086, 0.96)
         edit:SetBackdropBorderColor(0.204, 0.298, 0.357, 1)
+        if ns.Skin then ns.Skin.Input(edit) end
         edit:SetFontObject(ChatFontNormal)
         edit:SetTextColor(0.929, 0.957, 0.969)
         edit:SetTextInsets(8, 8, 0, 0)
@@ -73,6 +75,7 @@ function ns:ShowDonatePopup()
         ns.UIKit:ApplyBackdrop(close)
         close:SetBackdropColor(0.114, 0.157, 0.192, 0.96)
         close:SetBackdropBorderColor(0.204, 0.298, 0.357, 1)
+        if ns.Skin then ns.Skin.Button(close, "red") end
         local dismissTxt = close:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         dismissTxt:SetPoint("CENTER")
         dismissTxt:SetText("X")
@@ -122,6 +125,7 @@ function ns:CreateSettingsWindow()
     ns.UIKit:ApplyBackdrop(config, 1, 1)
     config:SetBackdropColor(0.071, 0.094, 0.122, 0.97)
     config:SetBackdropBorderColor(0.204, 0.298, 0.357, 1)
+    if ns.Skin then ns.Skin.Window(config) end
     config:Hide()
 
     local top = CreateFrame("Frame", nil, config, BackdropTemplateMixin and "BackdropTemplate" or nil)
@@ -144,6 +148,7 @@ function ns:CreateSettingsWindow()
     accent:SetPoint("BOTTOMLEFT", top, "BOTTOMLEFT", 0, 0)
     accent:SetPoint("BOTTOMRIGHT", top, "BOTTOMRIGHT", 0, 0)
     accent:SetHeight(2)
+    if ns.Skin then ns.Skin.Header(top, accent) end
 
     local titleIcon = top:CreateTexture(nil, "ARTWORK")
     titleIcon:SetSize(28, 28)
@@ -169,6 +174,7 @@ function ns:CreateSettingsWindow()
     ns.UIKit:ApplyBackdrop(close)
     close:SetBackdropColor(0.114, 0.157, 0.192, 0.96)
     close:SetBackdropBorderColor(0.204, 0.298, 0.357, 1)
+    if ns.Skin then ns.Skin.Button(close, "red") end
     local dismissTxt = close:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     dismissTxt:SetPoint("CENTER")
     dismissTxt:SetText("X")
@@ -192,11 +198,13 @@ function ns:CreateSettingsWindow()
         line:SetPoint("TOPLEFT", config, "TOPLEFT", 20, y - 20)
         line:SetPoint("TOPRIGHT", config, "TOPRIGHT", -20, y - 20)
         line:SetHeight(1)
+        if ns.Skin then ns.Skin.Section(resolvedValue) end
         return resolvedValue
     end
 
     local function optionCheck(dbKey, y, labelKey)
         local themeColor = CreateFrame("CheckButton", nil, config, "UICheckButtonTemplate")
+        if ns.Skin then ns.Skin.Check(themeColor) end
         themeColor:SetSize(26, 26)
         themeColor:SetPoint("TOPLEFT", 20, y)
         local resolvedValue = config:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
@@ -256,6 +264,7 @@ function ns:CreateSettingsWindow()
         groupBtn:SetSize(28, 24)
         groupBtn:SetPoint("TOPLEFT", 148 + (groupNum - 1) * 31, -406)
         ns.UIKit:ApplyBackdrop(groupBtn)
+        if ns.Skin then ns.Skin.Button(groupBtn) end
         local groupText = groupBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
         groupText:SetPoint("CENTER")
         groupText:SetText(tostring(groupNum))
@@ -294,6 +303,7 @@ function ns:CreateSettingsWindow()
         ns.UIKit:ApplyBackdrop(buttonWidget)
         buttonWidget:SetBackdropColor(0.114, 0.157, 0.192, 0.96)
         buttonWidget:SetBackdropBorderColor(0.204, 0.298, 0.357, 1)
+        if ns.Skin then ns.Skin.Button(buttonWidget) end
         local displayText = buttonWidget:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
         displayText:SetPoint("CENTER")
         displayText:SetWidth(w - 10)
@@ -324,6 +334,7 @@ function ns:CreateSettingsWindow()
     ns.UIKit:ApplyBackdrop(learnedPanel)
     learnedPanel:SetBackdropColor(0.055, 0.075, 0.098, 0.90)
     learnedPanel:SetBackdropBorderColor(0.204, 0.298, 0.357, 0.85)
+    if ns.Skin then ns.Skin.Card(learnedPanel) end
 
     local learnedBox = learnedPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     learnedBox:SetPoint("TOPLEFT", learnedPanel, "TOPLEFT", 8, -6)
@@ -367,6 +378,7 @@ function ns:CreateSettingsWindow()
             ns.UIKit:ApplyBackdrop(actionBtn2)
             actionBtn2:SetBackdropColor(0.114, 0.157, 0.192, 0.96)
             actionBtn2:SetBackdropBorderColor(0.204, 0.298, 0.357, 1)
+            if ns.Skin then ns.Skin.Button(actionBtn2) end
             local displayText = actionBtn2:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
             displayText:SetPoint("CENTER", 0, 0)
             displayText:SetText(symbol)
@@ -469,6 +481,7 @@ function ns:CreateSettingsWindow()
     expireHover:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
 
     local fadeCheck = CreateFrame("CheckButton", nil, config, "UICheckButtonTemplate")
+    if ns.Skin then ns.Skin.Check(fadeCheck) end
     fadeCheck:SetSize(26, 26)
     fadeCheck:SetPoint("TOPLEFT", 20, -693)
     local fadeText = config:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
@@ -500,6 +513,7 @@ function ns:CreateSettingsWindow()
         ns.UIKit:ApplyBackdrop(buttonWidget)
         buttonWidget:SetBackdropColor(0.114, 0.157, 0.192, 0.96)
         buttonWidget:SetBackdropBorderColor(0.204, 0.298, 0.357, 1)
+        if ns.Skin then ns.Skin.Button(buttonWidget) end
         local formatLocalizedLabel = buttonWidget:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
         formatLocalizedLabel:SetPoint("CENTER")
         formatLocalizedLabel:SetWidth(173)
@@ -572,6 +586,7 @@ function ns:CreateSettingsWindow()
     -- plain on/off options that need no board relayout
     local function simpleCheck(dbKey, x, y, width, onChange)
         local check = CreateFrame("CheckButton", nil, config, "UICheckButtonTemplate")
+        if ns.Skin then ns.Skin.Check(check) end
         check:SetSize(26, 26)
         check:SetPoint("TOPLEFT", x, y)
         local label = config:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
@@ -609,6 +624,7 @@ function ns:CreateSettingsWindow()
     ns.UIKit:ApplyBackdrop(donate)
     donate:SetBackdropColor(0.11, 0.20, 0.22, 0.96)
     donate:SetBackdropBorderColor(ACCENT_R, ACCENT_G, ACCENT_B, 0.95)
+    if ns.Skin then ns.Skin.Button(donate, "blue") end
     local donateText = donate:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     donateText:SetPoint("CENTER")
     donateText:SetWidth(365)
@@ -668,6 +684,7 @@ function ns:RefreshSettingsTexts()
     local raidGroups = EzWoW_SpellControlDB.raidGroups
     for groupNum, groupBtn in ipairs(themeColor.raidGroupBtns) do
         local isOn = not (type(raidGroups) == "table" and raidGroups[groupNum] == false)
+        if ns.Skin then ns.Skin.Select(groupBtn, isOn) end
         if isOn then
             groupBtn:SetBackdropColor(0.11, 0.20, 0.22, 0.96)
             groupBtn:SetBackdropBorderColor(ACCENT_R, ACCENT_G, ACCENT_B, 0.95)
@@ -815,6 +832,7 @@ function ns:RegisterBlizzardCanvasLauncher()
     ns.UIKit:ApplyBackdrop(open)
     open:SetBackdropColor(0.11, 0.20, 0.22, 0.96)
     open:SetBackdropBorderColor(ACCENT_R, ACCENT_G, ACCENT_B, 1)
+    if ns.Skin then ns.Skin.Button(open, "blue") end
     open.label = open:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     open.label:SetPoint("CENTER")
     open.label:SetTextColor(ACCENT_R, ACCENT_G, ACCENT_B)

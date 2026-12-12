@@ -73,6 +73,7 @@ local function makeCloseButton(parent, onClick)
     ns.UIKit:ApplyBackdrop(close)
     close:SetBackdropColor(0.114, 0.157, 0.192, 0.96)
     close:SetBackdropBorderColor(0.204, 0.298, 0.357, 1)
+    if ns.Skin then ns.Skin.Button(close, "red") end
     local txt = close:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     txt:SetPoint("CENTER")
     txt:SetTextColor(0.655, 0.725, 0.773)
@@ -380,6 +381,7 @@ function ns:CreateSpellsByLevelWindow()
     ns.UIKit:ApplyBackdrop(win, 1, 1)
     win:SetBackdropColor(0.071, 0.094, 0.122, 0.97)
     win:SetBackdropBorderColor(0.204, 0.298, 0.357, 1)
+    if ns.Skin then ns.Skin.Window(win) end
     win:Hide()
     if UISpecialFrames then
         tinsert(UISpecialFrames, "EzWoWSpellControlSpellsByLevel")
@@ -401,6 +403,7 @@ function ns:CreateSpellsByLevelWindow()
     accent:SetPoint("BOTTOMLEFT", top, "BOTTOMLEFT", 0, 0)
     accent:SetPoint("BOTTOMRIGHT", top, "BOTTOMRIGHT", 0, 0)
     accent:SetHeight(2)
+    if ns.Skin then ns.Skin.Header(top, accent) end
 
     local titleIcon = top:CreateTexture(nil, "ARTWORK")
     titleIcon:SetSize(26, 26)
@@ -491,6 +494,7 @@ local function createDock()
     ns.UIKit:ApplyBackdrop(panel, 1, 1)
     panel:SetBackdropColor(0.071, 0.094, 0.122, 0.96)
     panel:SetBackdropBorderColor(0.204, 0.298, 0.357, 1)
+    if ns.Skin then ns.Skin.Card(panel) end
     panel:Hide()
 
     local title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
