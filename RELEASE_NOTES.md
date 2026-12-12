@@ -1,9 +1,7 @@
-# v2.0.32
+# v2.0.33
 
 ### 한국어
-
-- 공유 기록을 EzWoW 채널에서 주고받고, 대량 기록을 여러 프레임에 나눠 처리합니다.
+- 레벨별 기술 목록과 설정 창의 입력칸, 버튼 표시를 다듬었습니다.
 
 ### English
-
-- Shared records now use the EzWoW channel, and large record batches are processed over multiple frames.
+- Refined the spell list by level, text fields and buttons in the settings window.
